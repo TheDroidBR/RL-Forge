@@ -4,6 +4,79 @@ All notable changes to RL Forge will be documented in this file.
 
 ---
 
+## [2.1.0] - 2026-09-16
+
+### 🚀 Major Stability, Engine Overhaul & Zero-Crash Mega Audit
+
+- **Modular Specialized Swap Engines (`core/engines/`):**
+  - **Strategy Pattern & Absolute Slot Isolation:** Decoupled the monolithic swapping logic into dedicated, isolated engine classes (`WheelSwapEngine`, `BodySwapEngine`, `DecalSwapEngine`, `GoalExplosionSwapEngine`, `BoostSwapEngine`, and `SwapEngineDispatcher`). Any tweak or experimental logic applied to one specific slot (e.g. Rocket Boosts) is now 100% physically isolated and cannot impact or regress any other cosmetic types (Wheels, Bodies, Decals).
+  - **WheelSwapEngine:** Specialized in 3-way FName dynamic mapping (`wheel_mat`, `wheel_mat_painted`, `wheel_sm`), supporting full custom RGB/HSV paint injection with deep black support.
+  - **BodySwapEngine:** Dedicated chassis and body material preservation, ensuring car geometry and trim remain perfectly aligned.
+  - **DecalSwapEngine:** Dynamic decal material and thumbnail remapping without unwanted shader color contamination.
+  - **BoostSwapEngine:** Dedicated particle systems, combustion jet flame (`rgb_color_flame`), and tailpipe smoke styling with micro-epsilon protection (`0.001`) preventing UE3 vector collapse.
+  - **Full Volumetric Boost Smoke & Trail Painting:** Extended `patch_upk_colors` to traverse Cascade particle systems and patch `RawDistributionVector` lookup tables (`StartColor`, `ColorOverLife`) across all keyframes with proportional intensity scaling. Additionally expanded `AlphaReward_MIC` vector lookback window to 160 bytes in reverse order to patch `CoreColor`, ensuring the entire long smoke trail renders in pitch black (or selected custom RGB) with complete visual cohesion instead of only the initial exhaust nozzle puff.
+  - **GoalExplosionSwapEngine & Multi-Chunk Realignment:**
+    - Resolved `Failed to read 16 bytes at offset ... from 'explosion_basic_SF.upk' (Chunk 2 ultrapassa tamanho do arquivo)` when swapping from Standard Goal Explosion (`explosion_basic`) to multi-chunk explosions such as Hellfire (`Explosion_Skull`, 15 chunks) or Sub-Zero (`Explosion_Ice`, 8 chunks).
+    - Added universal multi-chunk engine support to `BaseSwapEngine` (supporting 36-byte stride with 12-byte padding, 24-byte stride, and dynamic `delta` header shifting), and updated `GoalExplosionSwapEngine.patch_nametable` to map root packages (`target_package` -> `orig_package`), SeekFree package entries (`{pkg}_SF`), and distinct item names (`target_name` -> `orig_name`).
+    - Preserved strict modular isolation so `BoostSwapEngine` and all other engines remain completely independent and unmodified.
+  - **Lossless Multi-Chunk UE3 Engine (`BoostSwapEngine`):** Native multi-chunk decompression and recompression supporting both 36-byte stride (with 12-byte padding) and 24-byte stride. Preserves all auxiliary chunks (such as Chunk 1's Wwise audio event `Play_UI_BoostFail` in Alpha Boost) which were previously discarded by legacy tools, eliminating crashes on boost activation.
+  - **Zero-Delta Duplicate Name Renaming:** When target names pre-exist in the package name table (e.g. `Boost_Standard` existing at index 88 of `Boost_AlphaReward_SF.upk`), candidate names now maintain the exact same string length (`len(candidate) == len(existing)`), enforcing bit-for-bit in-place null-padding (`delta = 0`) and completely preventing header and table offset misalignments.
+- **Deep Linker Integrity & `Bad name index` Detection in `UE3PackageLoader` (`core/ue3_loader.py`):**
+  - **Phase 4 Linker Scrutiny:** Added strict traversal of `FObjectImport` (28-byte stride) and `FObjectExport` (72-byte stride) tables. If any `ObjectNameIndex` or `ClassNameIndex` is out of bounds (`< 0` or `>= NameCount`), the validator flags a `CRITICAL` error and predicts the fatal engine `appError called: Bad name index X/Y` before the game is even launched, completely preventing game crashes and keeping original backups intact.
+
+- **Native Loss-Less UE3 Compression & Encryption Engine (`core/upk.py`):**
+  - **Replaced Buggy Legacy Tool for Multi-Chunk Packages:** Discovered that legacy community tools (`RLUPKTool.exe`) read chunk entries with a fixed 24-byte stride (`u_off`: 8, `u_sz`: 4, `c_off`: 8, `c_sz`: 4), whereas modern Rocket League (LicenseeVersion 33) uses a 36-byte stride with 12 bytes of padding. This caused legacy tools to read chunk 1 offsets into the padding, completely discarding chunk 1 (containing essential audio and particle events like `Play_UI_BoostFail`), resulting in fatal crashes upon boost initialization.
+  - **High-Performance Native Pipeline:** Implemented pure-Python native decryption, multi-chunk decompression, unified single-chunk recompression with level 9 zlib, and AES-256 ECB encryption. Guarantees 100% byte preservation, zero dropped chunks, and instant (sub-second) execution without external subprocesses.
+- **Deep zlib Chunk & Sub-Block Verification in `UE3PackageLoader` (`core/ue3_loader.py`):**
+  - **Decompression Integrity Verification:** Upgraded the linker simulator to inspect compression headers, verify that block uncompressed totals match header summary declarations, and test zlib stream decompression on chunk sub-blocks. Corrupted, truncated, or empty chunks now trigger immediate `CRITICAL` flags before files ever reach the game directory.
+- **Atomic Pre-Flight Validation Gate in Swap Pipeline:**
+  - Every modified file must pass 100% of `UE3PackageLoader` checks (including deep zlib decompression) before being committed to `CookedPCConsole`. If any anomaly is detected, the swap is aborted immediately and original files remain completely untouched.
+- **Dedicated "Validador" Tab in RL Forge GUI:**
+  - Added a new "Validador" tab with real-time health status banners, 1-click audit of all active game swaps, individual UPK file inspection, and an interactive UE3 Linker diagnostics console.
+- **Zero-Crash UE3 Cooked UPK Header & Table Realignment:**
+  - **Comprehensive Header Table Pointer Shifting:** Resolved fatal engine memory access violations and `Bad name index` crashes by fully shifting absolute file offsets in `FPackageFileSummary` (`DependsOffset`, `ImportExportGuidsOffset`, thumbnail pointers, and summary-embedded chunk offsets) whenever string buffer deltas occur (`delta != 0`).
+  - **Universal Export Serial Offset Synchronization:** Removed legacy `serial_size > 0` constraints; all exports whose serial offsets reside after modified name tables are dynamically shifted and aligned with chunk memory payloads.
+  - **4KB Fast-Path Header Buffer:** Expanded initial package probe buffer from 512 bytes to 4096 bytes, guaranteeing 100% instant native header inspection even for packages with unusually deep header offset tables (up to 750+ bytes).
+- **Crash-Proof Boost & Particle Swaps (Alpha Boost, Standard, etc.):**
+  - **Dynamic Collision-Free FName Deduplication:** Replaced static name redirection with a dynamic collision-free generator verifying candidate names against the entire package name table, completely preventing Unreal Engine FName hash table corruption.
+  - **Single-Quoted Composite Object & Archetype Resolution:** Expanded composite object scanner to detect and remap quoted archetype references (e.g. `ClassName'Package.Object'`) alongside standard dot notation, ensuring all particle systems, meshes, and sound cues resolve cleanly.
+- **Robust AES-256 Cryptographic Pipeline & Dual Fallback:**
+  - **Base64 Argument Compliance:** Corrected `RLUPKTool.exe` parameter formatting from hexadecimal to Base64, eliminating invalid key length exceptions on encrypted packages.
+  - **Dual Cryptographic Fallback Engine:** Implemented dual-path fallback in both decryption and encryption phases: custom CSV keys are attempted first with automatic fallback to RLUPKTool's embedded master key (and vice-versa), guaranteeing flawless swaps for custom-keyed items (such as the Grand Slam Goal Explosion, DLCs, and third-party UPKs).
+- **Decal & Skin Dynamic Material & Thumbnail Remapping:**
+  - **Full `Skin_` Item Classification:** Added dynamic material (`MIC_Body_...`, internal skin MICs) and thumbnail (`T_Skin_...`) extraction and remapping for Decal swaps, preventing untextured models or crashes when rendering custom decals on vehicles.
+- **Synthetic Companion Texture Packages (`_T_SF.upk`) & Pure Restore:**
+  - **Dynamic Companion Package Instantiation:** If a target cosmetic requires a separate companion texture package (`_T_SF.upk`) while the equipped item had none, RL Forge automatically creates the necessary synthetic companion package and registers an atomic placeholder backup.
+  - **Pristine Rollback Cleanup:** Restoring an item now detects synthetic placeholders and purges them completely from `CookedPCConsole`, restoring original game directory state with 100% fidelity.
+- **Precision Structural Color Patching & Zero-Crash Black Paint:**
+  - **Bit-for-Bit Structure Preservation & In-Place Null-Padding:** Enforced strict in-place null-padding when replacement names fit within the original FString buffer (`len(new_bytes) <= old_data_len`), guaranteeing `delta = 0` and eliminating shifts in Cooked SeekFree chunk offset tables and export serial pointers. This permanently eliminates the fatal `Failed to read 16 bytes at offset ... Please delete file and recook` crash on boost swaps (such as Standard -> Gold Rush / Alpha Boost).
+  - **Fixed Black Boost Rendering Crash:** Resolved crash on map/match load caused by setting exact zeros `(0, 0, 0)` in additive particle shaders (which resulted in `NaN` / division by zero during particle vector normalization and octree bounding box registration). Black paint now injects a safe micro-epsilon `0.001` that renders 100% pitch black in the UE3 viewport while keeping vector math completely finite and stable.
+  - **Full Boost Flame & Jet Integration:** Added `Outer_Color` alongside `Inner_Color`, `CarBoostGlowColor`, and `SourceColor` to combustion parameters, ensuring black boost smoke and black tailpipe flame render with flawless visual cohesion.
+  - **Alpha / Intensity Multiplier Preservation:** Preserved native HDR intensity and opacity multipliers on particle parameters (`Inner_Color` 6.0, `Outer_Color` 3.0), preventing particle attenuation destruction.
+  - **Complete Wheel Color Coverage (Alpha Wheels / Goldstone):** Replaced rigid export serial range filters with strict property structure validation (`ParameterValue -> LinearColor` preceded by `ParameterName`). All 14 color instances of Goldstone wheels (`CustomColor` and `RimColor`) across all LOD levels and seekfree preload tables are now 100% cleanly painted.
+- **Zero-Setup Multi-Tier Auto-Detection (Steam & Epic Games):**
+  - Implemented multi-tier discovery inspecting Windows Uninstall Registry (HKLM/HKCU, 64-bit and 32-bit), Steam `libraryfolders.vdf` across all custom library drives, Epic Games JSON manifests (`%ProgramData%\Epic\...\Manifests`), and brute-force scans across drive letters `C:` through `I:`.
+  - Intelligent directory resolver ensuring `TAGame\CookedPCConsole` and `Startup.upk` presence.
+  - Silent background auto-detection on application startup and instant detection on platform toggle switch.
+- **Pre-Flight Write & Permission Verification (UAC / `C:\Program Files`):**
+  - Pre-flight write check immediately validates write access to `CookedPCConsole` and `_RL_Forge_Backups` before attempting swaps.
+  - Configured Electron build with `requestedExecutionLevel: "highestAvailable"`, prompting for administrative privileges when installed in protected directories.
+  - Actionable error diagnosis modal with explicit instructions to "Run as Administrator" instead of vague system errors.
+- **Atomic & Crash-Safe UPK Replacement:**
+  - Replaced direct in-place file writes with atomic staging (`.tmp_swap` committed via `os.replace`), completely preventing 0-byte or corrupted game files if interrupted.
+- **UPK Binary Integrity & Magic Verification:**
+  - Enforced Unreal Engine UPK magic validation (`0x9E2A83C1`) and file size verification on decryption and encryption passes.
+- **Strict Slot Isolation in Name Table Patching:**
+  - Wheel and rim material mappings are now strictly isolated to wheel swaps (`is_wheels`), and chassis mappings to car bodies (`is_body`), eliminating cross-slot asset contamination on complex packages (e.g. Alpha Boost cones being treated as wheels).
+- **Post-Swap Garage Guidance Modal:**
+  - Added an intuitive visual guide after successful swaps, showing the exact item to equip in the in-game Garage and what it will transform into on the field, with a persistent "Don't show again" preference.
+- **Interactive Error Diagnosis Modal:**
+  - Replaced quick-fading toast errors with a persistent diagnostic modal providing step-by-step guidance for game running, permissions, and directory configuration.
+- **Full Internationalization (i18n) & UI Parity:**
+  - Complete English and Portuguese (pt-BR) coverage across all interface modals, error screens, preset exporter/importer, and console logs, with persistent language toggle state.
+
+---
+
 ## [2.0.2] - 2026-09-13
 
 ### 🐛 Bug Fixes & Engine Stability

@@ -27,7 +27,10 @@ const api = {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `POST ${path}: ${res.status}`);
+      const errorObj = new Error(err.error || `POST ${path}: ${res.status}`);
+      errorObj.error_type = err.error_type || "";
+      errorObj.logs = err.logs || [];
+      throw errorObj;
     }
     return res.json();
   },
@@ -49,6 +52,8 @@ const api = {
   paintColors:      ()      => api.get("/api/paint-colors"),
   gameRunning:      ()      => api.get("/api/game-running"),
   toggleFav:        (name)  => api.post("/api/favorites/toggle", { name }),
+  auditSwaps:       ()      => api.post("/api/validator/audit-swaps"),
+  checkFile:        (filePath) => api.post("/api/validator/check-file", { file_path: filePath }),
   imageUrl:         (name)  => `/api/images/${encodeURIComponent(name)}`,
 };
 
@@ -127,6 +132,14 @@ async function loadTranslations(lang) {
   applyTranslations();
 }
 
+function updateLangButtonUI(lang) {
+  const isEn = (lang || state.lang) === "en";
+  const btnPt = document.getElementById("btn-lang-pt");
+  const btnEn = document.getElementById("btn-lang-en");
+  if (btnPt) btnPt.classList.toggle("active", !isEn);
+  if (btnEn) btnEn.classList.toggle("active", isEn);
+}
+
 function applyTranslations() {
   document.querySelectorAll("[data-i18n]").forEach(el => {
     const key = el.dataset.i18n;
@@ -136,6 +149,13 @@ function applyTranslations() {
     const key = el.dataset.i18nPlaceholder;
     if (state.strings[key]) el.placeholder = state.strings[key];
   });
+  document.querySelectorAll("[data-i18n-title]").forEach(el => {
+    const key = el.dataset.i18nTitle;
+    if (state.strings[key]) el.title = state.strings[key];
+  });
+
+  // Reflect active state on language toggle buttons
+  updateLangButtonUI(state.lang);
 
   // Translate custom colors dynamically based on language
   const nameEl = document.getElementById("color-name-label");
@@ -155,7 +175,7 @@ function applyTranslations() {
   const creditsVerEl = document.getElementById("credits-version");
   if (creditsVerEl) {
     const licFmt = t("credits_version_license", "v{version} — Under GNU GPL v3.0 License");
-    creditsVerEl.textContent = licFmt.replace("{version}", "2.0.0");
+    creditsVerEl.textContent = licFmt.replace("{version}", "2.1.0");
   }
 
   const creditsBodyEl = document.getElementById("credits-body");
@@ -276,7 +296,7 @@ const VIRTUAL_PAGE = 80;  // cards rendered per scroll batch
 
 async function loadAllProducts() {
   const list = document.getElementById("orig-list");
-  list.innerHTML = `<div class="loading-cards"><div class="spinner"></div><span>Carregando itens...</span></div>`;
+  list.innerHTML = `<div class="loading-cards"><div class="spinner"></div><span data-i18n="loading_items">${t("loading_items", "Carregando itens...")}</span></div>`;
   document.getElementById("target-list").innerHTML = list.innerHTML;
   try {
     const data = await api.products({ per_page: 99999, page: 0 });
@@ -418,7 +438,7 @@ function buildCard(item, side) {
     const favBtn = document.createElement("button");
     favBtn.className = `card-fav ${isFav ? "fav" : ""}`;
     favBtn.textContent = isFav ? "★" : "☆";
-    favBtn.title = "Favorito";
+    favBtn.title = t("title_favorite", "Favorito");
     favBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
       try {
@@ -469,7 +489,7 @@ function refreshList(side) {
   list.innerHTML = "";
 
   if (items.length === 0) {
-    list.innerHTML = `<div class="loading-cards"><span style="font-size:24px;">😶</span><span>Nenhum item encontrado</span></div>`;
+    list.innerHTML = `<div class="loading-cards"><span style="font-size:24px;">😶</span><span data-i18n="no_items_found">${t("no_items_found", "Nenhum item encontrado")}</span></div>`;
     return;
   }
 
@@ -695,13 +715,19 @@ async function doSwap() {
   const pkgDir = state.config.pkg_dir;
 
   if (!orig || !target || !pkgDir) {
-    toast(t("folder_not_configured_title", "⚠️ Pasta não configurada"), "error");
+    showDiagnosisModal({
+      title: t("folder_not_configured_title", "⚠️ Pasta Não Configurada"),
+      body: t("platform_folder_missing", "Nenhuma pasta de instalação do Rocket League (CookedPCConsole) está selecionada."),
+      helpText: t("folder_not_configured_body", "Clique em 'Auto-Detectar' no topo da tela ou use 'Procurar' para apontar para a pasta do jogo."),
+      actionText: t("btn_autodetect", "Auto-Detectar"),
+      onAction: () => doAutodetect(),
+    });
     return;
   }
 
   const btn = document.getElementById("btn-swap");
   btn.disabled = true;
-  btn.textContent = "⏳ Swappando...";
+  btn.textContent = t("swapping_in_progress", "⏳ Swappando...");
 
   logLine("─".repeat(40));
   logLine(`🔄 Swap: ${orig.Name} ← ${target.Name}`);
@@ -723,26 +749,48 @@ async function doSwap() {
       if (state.customHex) {
         addRecentColor(state.customHex);
       }
+      // Show Garage Guide modal so user knows to equip the item in Rocket League
+      showGarageGuideModal(orig, target);
     } else {
-      toast(res.error || "Erro desconhecido", "error");
+      handleSwapError(res);
     }
   } catch (err) {
     logLine(`❌ ${err.message}`, "error");
-    const isGameRunningErr = err.message.includes("Rocket League") || err.message.includes("game files") || err.message.includes("arquivos do jogo");
-    if (isGameRunningErr) {
-      await showModal({
-        title: t("modal_game_running_title", "⚠️ Rocket League Aberto"),
-        body: t("modal_game_running_body", "Não é possível fazer swaps ou restaurações enquanto o Rocket League estiver aberto. Por favor, feche o jogo primeiro!"),
-        confirm: t("btn_close_warning", "Entendi"),
-        hideCancel: true,
-      });
-    } else {
-      toast(err.message, "error");
-    }
+    handleSwapError({ error: err.message, error_type: err.error_type || "unknown" });
   } finally {
     btn.disabled = false;
     btn.textContent = t("btn_swap_action", "⚡ SWAP");
     updateSwapBtn();
+  }
+}
+
+function handleSwapError(res) {
+  const msg = res.error || res.message || "Erro desconhecido";
+  const errType = res.error_type || "";
+  const isPermission = errType === "permission_denied" || msg.includes("permissão") || msg.includes("administrador") || msg.includes("Permission denied") || msg.includes("Acesso negado");
+  const isGameRunning = errType === "game_running" || msg.includes("Rocket League") || msg.includes("game files") || msg.includes("arquivos do jogo");
+
+  if (isPermission) {
+    showDiagnosisModal({
+      title: t("error_diag_perm_title", "Erro de Permissão (Administrador)"),
+      body: t("error_diag_perm_body", "O Rocket League está instalado em uma pasta com proteção do Windows (como C:\\Program Files). O RL Forge não conseguiu gravar nos arquivos do jogo."),
+      helpText: t("error_diag_perm_help", "Feche o RL Forge, clique com o botão direito no atalho/executável dele e selecione 'Executar como Administrador'."),
+      actionText: t("btn_close_warning", "Entendi"),
+    });
+  } else if (isGameRunning) {
+    showDiagnosisModal({
+      title: t("error_diag_running_title", "⚠️ Rocket League Aberto"),
+      body: t("error_diag_running_body", "Não é possível fazer swaps ou restaurações enquanto o Rocket League estiver aberto. Os arquivos do jogo ficam travados."),
+      helpText: t("error_diag_running_help", "Feche o Rocket League completamente (Steam ou Epic Games) antes de tentar novamente."),
+      actionText: t("btn_close_warning", "Entendi"),
+    });
+  } else {
+    showDiagnosisModal({
+      title: t("error_diag_title", "Diagnóstico de Erro no Swap"),
+      body: msg,
+      helpText: t("error_diag_generic_help", "Verifique se a pasta do Rocket League selecionada contém o arquivo Startup.upk e se os arquivos não estão corrompidos."),
+      actionText: t("btn_ok", "OK"),
+    });
   }
 }
 
@@ -757,18 +805,23 @@ function loadCombos() {
 
 function renderCombos(filter = "") {
   const list  = document.getElementById("combo-list");
-  const empty = document.getElementById("combos-empty");
+  if (!list) return;
+  const empty = document.getElementById("combos-empty")
+    || list.querySelector(".empty-state");
+  if (empty && empty.parentNode) empty.parentNode.removeChild(empty);
+
   const combos = state.combos.filter(c =>
     !filter || c.name.toLowerCase().includes(filter.toLowerCase())
   );
 
   list.innerHTML = "";
+  if (empty) list.appendChild(empty);
+
   if (combos.length === 0) {
-    list.appendChild(empty);
-    empty.style.display = "flex";
+    if (empty) empty.style.display = "flex";
     return;
   }
-  empty.style.display = "none";
+  if (empty) empty.style.display = "none";
 
   combos.forEach((combo, idx) => {
     const card = document.createElement("div");
@@ -806,7 +859,7 @@ function renderCombos(filter = "") {
     delBtn.className = "btn-ghost";
     delBtn.style.color = "var(--danger)";
     delBtn.textContent = "🗑";
-    delBtn.title = "Remover";
+    delBtn.title = t("btn_remove", "Remover");
     delBtn.addEventListener("click", () => {
       state.combos.splice(idx, 1);
       state.config.combos = state.combos;
@@ -822,7 +875,7 @@ function renderCombos(filter = "") {
 
 async function saveCurrentCombo(name) {
   if (!state.orig.selected || !state.target.selected) {
-    toast("Selecione itens nos dois painéis primeiro.", "error");
+    toast(t("select_both_items", "Selecione itens nos dois painéis primeiro."), "error");
     return;
   }
   const swapEntry = {
@@ -859,21 +912,14 @@ async function applyCombo(combo) {
         hex_color_flame: sw.magnet ? (sw.hex_color || null) : (sw.hex_color_flame || null),
       });
       logLines(res.logs || []);
-      if (!res.ok) toast(`❌ ${res.error}`, "error");
+      if (!res.ok) {
+        handleSwapError(res);
+        return;
+      }
     } catch (err) {
       logLine(`❌ ${err.message}`, "error");
-      const isGameRunningErr = err.message.includes("Rocket League") || err.message.includes("game files") || err.message.includes("arquivos do jogo");
-      if (isGameRunningErr) {
-        await showModal({
-          title: t("modal_game_running_title", "⚠️ Rocket League Aberto"),
-          body: t("modal_game_running_body", "Não é possível fazer swaps ou restaurações enquanto o Rocket League estiver aberto. Por favor, feche o jogo primeiro!"),
-          confirm: t("btn_close_warning", "Entendi"),
-          hideCancel: true,
-        });
-        return; // interrompe a aplicação de novos swaps
-      } else {
-        toast(err.message, "error");
-      }
+      handleSwapError({ error: err.message, error_type: err.error_type || "unknown" });
+      return;
     }
   }
   toast(t("combo_applied", "Combo aplicado!"), "success");
@@ -992,7 +1038,7 @@ async function loadBackups() {
             logLines(res.logs || []);
             if (res.ok) {
               const dn = (b.display_name || b.name).replace(/\.upk$/i, "");
-              toast(`✅ ${dn} restaurado!`, "success");
+              toast(t("item_restored_fmt", "✅ {name} restaurado!").replace("{name}", dn), "success");
               loadBackups();
             }
           } catch (err) {
@@ -1055,7 +1101,8 @@ async function restoreAll() {
 // ═══════════════════════════════════════════════════════════════
 // 12. MODAL HELPER
 // ═══════════════════════════════════════════════════════════════
-function showModal({ title, body, showInput = false, inputType = "textarea", confirm = "Confirmar", hideCancel = false }) {
+function showModal({ title, body, showInput = false, inputType = "textarea", confirm = null, hideCancel = false }) {
+  const confirmText = confirm || t("btn_confirm", "Confirmar");
   return new Promise((resolve) => {
     const overlay = document.getElementById("modal-overlay");
     const wrap    = document.getElementById("modal-input-wrap");
@@ -1063,7 +1110,7 @@ function showModal({ title, body, showInput = false, inputType = "textarea", con
 
     document.getElementById("modal-title").textContent = title;
     document.getElementById("modal-body").textContent  = body;
-    document.getElementById("modal-confirm").textContent = confirm;
+    document.getElementById("modal-confirm").textContent = confirmText;
 
     if (cancelBtn) {
       cancelBtn.style.display = hideCancel ? "none" : "block";
@@ -1115,6 +1162,60 @@ async function checkGameRunningAndWarn() {
   return false;
 }
 
+function showGarageGuideModal(origItem, targetItem) {
+  if (state.config.dont_show_guide) return;
+  const overlay = document.getElementById("post-swap-modal");
+  const equipEl = document.getElementById("guide-equip-item");
+  const targetEl = document.getElementById("guide-target-item");
+  const chkDontShow = document.getElementById("chk-dont-show-guide");
+  const btnGotIt = document.getElementById("btn-guide-got-it");
+
+  if (!overlay || !equipEl || !targetEl) return;
+
+  equipEl.textContent = stripColor(origItem.Label || origItem.Name || t("default_orig_item", "Item Original"));
+  targetEl.textContent = stripColor(targetItem.Label || targetItem.Name || t("default_target_item", "Item Alvo"));
+  if (chkDontShow) chkDontShow.checked = false;
+
+  overlay.classList.remove("hidden");
+
+  btnGotIt.onclick = () => {
+    overlay.classList.add("hidden");
+    if (chkDontShow && chkDontShow.checked) {
+      state.config.dont_show_guide = true;
+      api.saveConfig({ dont_show_guide: true }).catch(() => {});
+    }
+  };
+}
+
+function showDiagnosisModal({ title, body, helpText, actionText = "OK", onAction = null }) {
+  const overlay = document.getElementById("error-diagnosis-modal");
+  const titleEl = document.getElementById("diag-title");
+  const bodyEl = document.getElementById("diag-body");
+  const helpTextEl = document.getElementById("diag-help-text");
+  const closeBtn = document.getElementById("diag-close");
+  const actionBtn = document.getElementById("diag-action-btn");
+
+  if (!overlay) return;
+
+  if (titleEl) titleEl.textContent = title;
+  if (bodyEl) bodyEl.textContent = body;
+  if (helpTextEl) helpTextEl.textContent = helpText;
+
+  if (actionBtn) {
+    actionBtn.textContent = actionText;
+    actionBtn.onclick = () => {
+      overlay.classList.add("hidden");
+      if (typeof onAction === "function") onAction();
+    };
+  }
+
+  if (closeBtn) {
+    closeBtn.onclick = () => overlay.classList.add("hidden");
+  }
+
+  overlay.classList.remove("hidden");
+}
+
 
 // ═══════════════════════════════════════════════════════════════
 // 13. TABS
@@ -1127,6 +1228,168 @@ function switchTab(tab) {
   });
   if (tab === "backups") loadBackups();
   if (tab === "combos") renderCombos();
+  if (tab === "validator") loadValidator();
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+// 13.1 VALIDATOR TAB
+// ═══════════════════════════════════════════════════════════════
+function logValidatorConsole(msg, type = "info") {
+  const c = document.getElementById("validator-console");
+  if (!c) return;
+  const line = document.createElement("div");
+  line.className = `console-line ${type}`;
+  line.textContent = msg;
+  c.appendChild(line);
+  c.scrollTop = c.scrollHeight;
+}
+
+async function loadValidator() {
+  await runValidatorAudit();
+}
+
+async function runValidatorAudit() {
+  const list = document.getElementById("validator-list");
+  const countEl = document.getElementById("validator-items-count");
+  const banner = document.getElementById("validator-status-banner");
+  const bannerTitle = document.getElementById("validator-banner-title");
+  const bannerSub = document.getElementById("validator-banner-subtitle");
+  const bannerIcon = document.getElementById("validator-banner-icon");
+
+  if (list) {
+    list.innerHTML = `<tr><td colspan="5" class="empty-cell"><div class="spinner" style="margin: 10px auto;"></div>${t("validator_loading", "Auditando pacotes no Rocket League...")}</td></tr>`;
+  }
+
+  logValidatorConsole("──────────────────────────────────────────", "muted");
+  logValidatorConsole(`[${new Date().toLocaleTimeString()}] Iniciando Auditoria Completa de Swaps...`, "system");
+
+  try {
+    const res = await api.auditSwaps();
+    if (!res.ok) throw new Error(res.error || "Falha na auditoria");
+
+    const items = res.items || [];
+    if (countEl) countEl.textContent = `${items.length} ${items.length === 1 ? "item" : "itens"}`;
+
+    if (items.length === 0) {
+      if (list) {
+        list.innerHTML = `<tr><td colspan="5" class="empty-cell">${t("validator_no_items", "Nenhum swap ativo encontrado. Faça um swap primeiro!")}</td></tr>`;
+      }
+      if (banner) {
+        banner.className = "validator-banner neutral";
+        if (bannerIcon) bannerIcon.textContent = "ℹ️";
+        if (bannerTitle) bannerTitle.textContent = t("validator_banner_no_swaps_title", "Nenhum Swap Ativo");
+        if (bannerSub) bannerSub.textContent = t("validator_banner_no_swaps_sub", "Nenhum arquivo modificado no momento no CookedPCConsole.");
+      }
+      logValidatorConsole("[OK] Nenhum swap ativo no jogo. Todos os arquivos são originais.", "success");
+      return;
+    }
+
+    const allSafe = res.all_safe;
+    if (banner) {
+      if (allSafe) {
+        banner.className = "validator-banner safe";
+        if (bannerIcon) bannerIcon.textContent = "🛡️";
+        if (bannerTitle) bannerTitle.textContent = t("validator_banner_title", "Todos os Itens Modificados Estão 100% Seguros");
+        if (bannerSub) bannerSub.textContent = t("validator_banner_sub", "Nenhum risco de crash ou leitura além dos limites detectado nos seus pacotes UPK.");
+      } else {
+        banner.className = "validator-banner danger";
+        if (bannerIcon) bannerIcon.textContent = "⚠️";
+        if (bannerTitle) bannerTitle.textContent = t("validator_banner_danger_title", "Atenção: Item com Risco de Crash Detectado!");
+        if (bannerSub) bannerSub.textContent = t("validator_banner_danger_sub", "Um ou mais pacotes possuem desalinhamento ou leitura fora dos limites da UE3.");
+      }
+    }
+
+    if (list) {
+      list.innerHTML = "";
+      items.forEach(it => {
+        const tr = document.createElement("tr");
+
+        const tdItem = document.createElement("td");
+        tdItem.className = "item-col";
+        const titleSpan = document.createElement("strong");
+        titleSpan.textContent = it.friendly_name || it.item_name;
+        const fileSpan = document.createElement("span");
+        fileSpan.className = "file-subname";
+        fileSpan.textContent = it.file_name;
+        tdItem.append(titleSpan, fileSpan);
+
+        const tdChunks = document.createElement("td");
+        tdChunks.textContent = `${it.metrics?.chunks_count || 1} chunks`;
+
+        const tdSize = document.createElement("td");
+        tdSize.textContent = `${(it.file_size / 1024).toFixed(1)} KB`;
+
+        const tdStatus = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = `val-badge ${it.is_valid ? "val-badge-safe" : "val-badge-danger"}`;
+        badge.textContent = it.is_valid ? "✓ SEGURO" : "✕ CRÍTICO";
+        tdStatus.appendChild(badge);
+
+        const tdAction = document.createElement("td");
+        const inspectBtn = document.createElement("button");
+        inspectBtn.className = "btn-xs btn-outline";
+        inspectBtn.textContent = "🔍 Detalhes";
+        inspectBtn.addEventListener("click", () => showItemReport(it));
+        tdAction.appendChild(inspectBtn);
+
+        tr.append(tdItem, tdChunks, tdSize, tdStatus, tdAction);
+        list.appendChild(tr);
+
+        if (it.is_valid) {
+          logValidatorConsole(`✓ [SAFE] ${it.file_name}: ${it.metrics?.chunks_count || 1} chunks, ${it.file_size} bytes, integridade confirmada.`, "success");
+        } else {
+          logValidatorConsole(`✕ [CRITICAL] ${it.file_name}: ${it.predicted_error}`, "error");
+        }
+      });
+    }
+
+    logValidatorConsole(`[Concluído] Auditoria finalizada: ${items.length} itens verificados.`, allSafe ? "success" : "error");
+
+  } catch (err) {
+    if (list) {
+      list.innerHTML = `<tr><td colspan="5" class="empty-cell error">Erro na auditoria: ${err.message}</td></tr>`;
+    }
+    logValidatorConsole(`[ERRO] Falha ao auditar swaps: ${err.message}`, "error");
+  }
+}
+
+function showItemReport(it) {
+  logValidatorConsole("──────────────────────────────────────────", "muted");
+  logValidatorConsole(`[INSPEÇÃO] Relatório Completo: ${it.file_name}`, "system");
+  logValidatorConsole(`• Status: ${it.status} (Válido: ${it.is_valid})`, it.is_valid ? "success" : "error");
+  logValidatorConsole(`• Tamanho Físico: ${it.file_size} bytes`, "info");
+  logValidatorConsole(`• Chunks SeekFree: ${it.metrics?.chunks_count || 0}`, "info");
+  logValidatorConsole(`• Nomes na Tabela: ${it.metrics?.names_count || 0}`, "info");
+  logValidatorConsole(`• Exports: ${it.metrics?.exports_count || 0} | Imports: ${it.metrics?.imports_count || 0}`, "info");
+  if (it.predicted_error) {
+    logValidatorConsole(`• PREVISÃO DE CRASH UE3: ${it.predicted_error}`, "error");
+  }
+  logValidatorConsole("• Fases de Verificação:", "info");
+  (it.checks || []).forEach(c => {
+    const stIcon = c.status === "PASS" ? "✓" : c.status === "WARN" ? "⚠" : "✕";
+    const type = c.status === "PASS" ? "success" : c.status === "WARN" ? "warn" : "error";
+    logValidatorConsole(`   ${stIcon} [${c.phase}] ${c.name}: ${c.details}`, type);
+  });
+}
+
+async function inspectCustomUPK() {
+  const filePath = await window.electronAPI?.openFileDialog?.();
+  if (!filePath) return;
+  logValidatorConsole("──────────────────────────────────────────", "muted");
+  logValidatorConsole(`[ARQUIVO AVULSO] Inspecionando: ${filePath}`, "system");
+  try {
+    const res = await api.checkFile(filePath);
+    if (res.ok && res.report) {
+      showItemReport(res.report);
+      toast(res.report.is_valid ? "✅ Arquivo 100% Seguro!" : "❌ Risco de Crash Detectado!", res.report.is_valid ? "success" : "error");
+    } else {
+      toast(res.error || "Erro ao inspecionar", "error");
+    }
+  } catch (err) {
+    logValidatorConsole(`[ERRO] ${err.message}`, "error");
+    toast(err.message, "error");
+  }
 }
 
 
@@ -1171,11 +1434,25 @@ async function setPlatform(platform) {
 
   // Resolve the folder for the new platform
   const dirKey = pkgDirKey(platform);
-  const dir    = state.config[dirKey] || "";
+  let dir      = state.config[dirKey] || "";
+
+  // If no folder configured yet for this platform, attempt silent autodetection
+  if (!dir) {
+    try {
+      const res = await api.autodetect(platform);
+      if (res.ok && res.path) {
+        dir = res.path;
+        state.config[dirKey] = dir;
+        const label = platform === "steam" ? "Steam" : "Epic";
+        toast(t("autodetect_success", "📁 Pasta detectada!") + ` (${label})`, "success");
+      }
+    } catch {}
+  }
+
   state.config.pkg_dir = dir;
 
   // Persist both active_platform and pkg_dir
-  await api.saveConfig({ active_platform: platform, pkg_dir: dir });
+  await api.saveConfig({ active_platform: platform, pkg_dir: dir, [dirKey]: dir });
 
   // Update folder display
   const folderInput = document.getElementById("folder-display");
@@ -1244,7 +1521,7 @@ function showSaveComboModal() {
 
   document.getElementById("save-combo-confirm").onclick = async () => {
     const name = nameInput.value.trim();
-    if (!name) { toast("Digite um nome!", "error"); return; }
+    if (!name) { toast(t("enter_combo_name", "Digite um nome!"), "error"); return; }
     overlay.classList.add("hidden");
     nameInput.value = "";
     await saveCurrentCombo(name);
@@ -1269,6 +1546,7 @@ async function init() {
 
   // Language
   state.lang = state.config.language || "pt-BR";
+  updateLangButtonUI(state.lang);
   await loadTranslations(state.lang);
 
   // Paint colors
@@ -1292,6 +1570,15 @@ async function init() {
 
   if (state.config.pkg_dir) {
     document.getElementById("folder-display").value = state.config.pkg_dir;
+  } else {
+    // Silent background autodetection on startup if no folder is set
+    api.autodetect(savedPlatform).then(res => {
+      if (res.ok && res.path) {
+        setFolder(res.path);
+        const platLabel = savedPlatform === "steam" ? "Steam" : "Epic";
+        toast(t("autodetect_success", "📁 Pasta detectada!") + ` (${platLabel})`, "success");
+      }
+    }).catch(() => {});
   }
 
   // Reflect active platform in toggle buttons
@@ -1339,7 +1626,7 @@ async function init() {
     try {
       await api.fetchProducts();
       await loadAllProducts();
-      toast("✅ Itens atualizados!", "success");
+      toast(t("items_updated_success", "✅ Itens atualizados!"), "success");
     } catch (err) {
       toast(err.message, "error");
     } finally {
@@ -1349,21 +1636,13 @@ async function init() {
 
   // Language toggle
   document.getElementById("btn-lang-pt").addEventListener("click", async () => {
+    updateLangButtonUI("pt-BR");
     await switchLang("pt-BR");
-    document.getElementById("btn-lang-pt").classList.add("active");
-    document.getElementById("btn-lang-en").classList.remove("active");
   });
   document.getElementById("btn-lang-en").addEventListener("click", async () => {
+    updateLangButtonUI("en");
     await switchLang("en");
-    document.getElementById("btn-lang-en").classList.add("active");
-    document.getElementById("btn-lang-pt").classList.remove("active");
   });
-
-  // Apply initial lang button state
-  if (state.lang === "en") {
-    document.getElementById("btn-lang-en").classList.add("active");
-    document.getElementById("btn-lang-pt").classList.remove("active");
-  }
 
   // Tab bar
   document.querySelectorAll(".tab").forEach(tab => {
@@ -1489,6 +1768,21 @@ async function init() {
     window.electronAPI?.openExternal("https://discord.gg/hR8nQZhDgf");
   });
 
+  // Validator controls
+  const btnRunAudit = document.getElementById("btn-run-audit");
+  if (btnRunAudit) btnRunAudit.addEventListener("click", runValidatorAudit);
+
+  const btnInspectUpk = document.getElementById("btn-inspect-upk");
+  if (btnInspectUpk) btnInspectUpk.addEventListener("click", inspectCustomUPK);
+
+  const btnClearValConsole = document.getElementById("btn-clear-validator-console");
+  if (btnClearValConsole) {
+    btnClearValConsole.addEventListener("click", () => {
+      const c = document.getElementById("validator-console");
+      if (c) c.innerHTML = `<div class="console-line system">[UE3PackageLoader] Console limpo.</div>`;
+    });
+  }
+
   // Game status polling
   startGameStatusPolling();
 }
@@ -1496,9 +1790,15 @@ async function init() {
 async function switchLang(lang) {
   state.lang = lang;
   state.config.language = lang;
-  api.saveConfig({ language: lang });
+  updateLangButtonUI(lang);
+  try {
+    await api.saveConfig({ language: lang });
+  } catch (err) {
+    console.warn("Could not save language to config:", err);
+  }
   await loadTranslations(lang);
-  // Re-render slots and lists with new translations
+  // Re-render slots, card badges, and lists with new translations
+  buildProductIndex();
   buildSlotOptions("orig");
   buildSlotOptions("target");
   refreshList("orig");

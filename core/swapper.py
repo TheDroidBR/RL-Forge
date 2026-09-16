@@ -263,8 +263,13 @@ def restore_item(item_name: str, pkg_dir: str, log_cb=None) -> None:
     backup_tex = backup_dir / f"{item_name}_T_SF.upk"
     if backup_tex.exists():
         dest_tex = Path(pkg_dir) / f"{item_name}_T_SF.upk"
-        shutil.copy2(backup_tex, dest_tex)
-        backup_tex.unlink()
+        if backup_tex.stat().st_size <= 256:
+            # Placeholder created because original item didn't have _T_SF originally
+            dest_tex.unlink(missing_ok=True)
+            backup_tex.unlink(missing_ok=True)
+        else:
+            shutil.copy2(backup_tex, dest_tex)
+            backup_tex.unlink()
         if log_cb:
             log_cb(t("log_restored_textures", "🎨 Restored textures for: {name}").format(name=item_name))
 
@@ -325,6 +330,39 @@ def prettify_filename(filename: str) -> str:
 # Core swap
 # ─────────────────────────────────────────────────────────────────────────────
 
+def check_folder_writable(pkg_dir: str | Path) -> tuple[bool, str | None]:
+    """Test if Rocket League's CookedPCConsole and backup directory are writable (non-UAC blocked)."""
+    p = Path(pkg_dir)
+    if not p.exists():
+        return False, "folder_not_found"
+
+    # Test writing directly into the CookedPCConsole folder
+    test_file = p / f".rl_forge_wtest_{os.getpid()}.tmp"
+    try:
+        with open(test_file, "wb") as f:
+            f.write(b"ok")
+        test_file.unlink(missing_ok=True)
+    except PermissionError:
+        return False, "permission_denied"
+    except Exception as e:
+        return False, str(e)
+
+    # Test writing in the backup directory
+    b_dir = get_backup_dir(str(p))
+    try:
+        b_dir.mkdir(parents=True, exist_ok=True)
+        b_test = b_dir / f".rl_forge_wtest_{os.getpid()}.tmp"
+        with open(b_test, "wb") as f:
+            f.write(b"ok")
+        b_test.unlink(missing_ok=True)
+    except PermissionError:
+        return False, "permission_denied"
+    except Exception as e:
+        return False, str(e)
+
+    return True, None
+
+
 def _execute_single_upk_swap(
     orig_name: str,
     target_name: str,
@@ -338,143 +376,47 @@ def _execute_single_upk_swap(
     rgb_color_flame: tuple[float, float, float] | None = None,
     rgb_intensity: float = 1.0,
     is_boost: bool = False,
-    equipped_is_painted: bool = False
+    equipped_is_painted: bool = False,
+    is_body: bool = False,
+    is_wheels: bool = False,
+    is_decal: bool = False,
+    slot: str | None = None
 ) -> None:
-    pkg_path   = Path(pkg_dir)
-    backup_dir = get_backup_dir(pkg_dir)
+    """
+    Delega a execução de swap para o motor especializado através do SwapEngineDispatcher.
+    Garante isolamento modular absoluto entre cada tipo de item.
+    """
+    from core.engines import SwapEngineDispatcher
 
-    # Resolve target file: prioritize pristine original from backups to support chained swaps safely
-    target_backup = backup_dir / f"{target_package}_SF.upk"
-    if target_backup.exists():
-        target_file = target_backup
-        if log_cb:
-            log_cb(t("log_using_original_from_backup", "[info] Using original file for {name} from backup.").format(name=target_package))
-    else:
-        target_file = pkg_path / f"{target_package}_SF.upk"
+    if not slot:
+        if is_wheels:
+            slot = "wheels"
+        elif is_body:
+            slot = "body"
+        elif is_boost:
+            slot = "rocket boost"
+        elif is_decal:
+            slot = "decal"
 
-    orig_file    = pkg_path / f"{orig_package}_SF.upk"
-
-    if not target_file.exists():
-        raise FileNotFoundError(f"Arquivo do item alvo não encontrado:\n{target_file}")
-    if not orig_file.exists():
-        raise FileNotFoundError(f"Arquivo do item original não encontrado:\n{orig_file}")
-
-    # ── Backup ──────────────────────────────────────────────────────────────
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    backup_path = backup_dir / f"{orig_package}_SF.upk"
-    if not backup_path.exists():
-        shutil.copy2(orig_file, backup_path)
-        if log_cb:
-            log_cb(t("log_original_saved", "[backup] Original saved: {name}").format(name=backup_path.name))
-    else:
-        if log_cb:
-            log_cb(t("log_using_existing_backup", "[info] Using existing original backup."))
-
-    import tempfile
-    import io
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        # RLUPKTool requires the file to be named *_decrypted.upk to re-encrypt
-        decrypted_path = tmp / f"{target_package}_SF_decrypted.upk"
-        patched_path   = tmp / f"{orig_package}_SF_decrypted.upk"   # must end in _decrypted.upk!
-        reenc_path     = tmp / f"{orig_package}_SF.upk"
-
-        if log_cb:
-            log_cb(t("log_decrypting", "[1/4] Decrypting {name}...").format(name=target_file.name))
-        decrypt_upk(str(target_file), target_aes, str(decrypted_path))
-
-        if log_cb:
-            log_cb(t("log_altering_nametable", "[2/4] Altering name table: {target} -> {orig}...").format(target=target_name, orig=orig_name))
-        
-        # Otimização de E/S binária: bufferizado totalmente em memória com BytesIO
-        with open(decrypted_path, "rb") as f:
-            in_mem = io.BytesIO(f.read())
-            data = in_mem.getvalue()
-        
-        # Load all names from the equipped backup file to resolve casings and dynamic names once
-        from .upk import (
-            get_package_names_from_file,
-            get_material_and_chassis_names_from_list,
-            get_wheel_and_mesh_names_from_list
-        )
-        equipped_names = get_package_names_from_file(backup_path, orig_aes)
-        
-        # Dynamically detect target and equipped material & chassis names
-        target_body_mat, target_chassis_mat = get_material_and_chassis_names(data)
-        equipped_body_mat, equipped_chassis_mat = get_material_and_chassis_names_from_list(equipped_names)
-        
-        # Dynamically detect target and equipped wheel materials & meshes
-        target_wheel_mat, target_wheel_mat_painted, target_wheel_sm = get_wheel_and_mesh_names(data)
-        equipped_wheel_mat, equipped_wheel_mat_painted, equipped_wheel_sm = get_wheel_and_mesh_names_from_list(equipped_names)
-        
-        if log_cb:
-            if target_body_mat or equipped_body_mat:
-                log_cb(t("log_material_mapping", "[info] Material mapping: {target} -> {equipped}").format(target=target_body_mat, equipped=equipped_body_mat))
-            if target_chassis_mat or equipped_chassis_mat:
-                log_cb(t("log_chassis_mapping", "[info] Chassis mapping: {target} -> {equipped}").format(target=target_chassis_mat, equipped=equipped_chassis_mat))
-            if target_wheel_mat or equipped_wheel_mat:
-                log_cb(f"[info] Wheel mapping: {target_wheel_mat} -> {equipped_wheel_mat}")
-            if target_wheel_mat_painted or equipped_wheel_mat_painted:
-                log_cb(f"[info] Wheel painted mapping: {target_wheel_mat_painted} -> {equipped_wheel_mat_painted}")
-            if target_wheel_sm or equipped_wheel_sm:
-                log_cb(f"[info] Wheel mesh mapping: {target_wheel_sm} -> {equipped_wheel_sm}")
-        
-        # Main swap to the original item's identity with dynamic material/wheel mapping and exact casing resolution
-        patched = patch_names(
-            data,
-            target_name,
-            orig_name,
-            target_body_mat=target_body_mat,
-            target_chassis_mat=target_chassis_mat,
-            equipped_body_mat=equipped_body_mat,
-            equipped_chassis_mat=equipped_chassis_mat,
-            target_wheel_mat=target_wheel_mat,
-            target_wheel_mat_painted=target_wheel_mat_painted,
-            target_wheel_sm=target_wheel_sm,
-            equipped_wheel_mat=equipped_wheel_mat,
-            equipped_wheel_mat_painted=equipped_wheel_mat_painted,
-            equipped_wheel_sm=equipped_wheel_sm,
-            equipped_names=equipped_names
-        )
-        
-        # Apply custom RGB Color if requested
-        if rgb_color is not None or rgb_color_flame is not None:
-            if log_cb:
-                log_cb(t("log_applying_rgb", "🎨 Applying custom RGB paint..."))
-            from core.upk import patch_upk_colors
-            
-            r, g, b = None, None, None
-            if rgb_color is not None:
-                r, g, b = rgb_color
-                r, g, b = r * rgb_intensity, g * rgb_intensity, b * rgb_intensity
-                
-            rf, gf, bf = None, None, None
-            if rgb_color_flame is not None:
-                rf, gf, bf = rgb_color_flame
-                
-            patched = patch_upk_colors(
-                patched,
-                r=r, g=g, b=b, a=1.0 if r is not None else None,
-                rf=rf,
-                gf=gf,
-                bf=bf,
-                af=1.0 if rf is not None else None,
-                item_name=target_name,
-                is_boost=is_boost
-            )
-                
-        # Otimização de E/S binária: gravando via buffer BytesIO em memória
-        out_mem = io.BytesIO(patched)
-        with open(patched_path, "wb") as f:
-            f.write(out_mem.getbuffer())
-
-        if log_cb:
-            log_cb(t("log_recrypting", "[3/4] Re-encrypting..."))
-        encrypt_upk(str(patched_path), orig_aes, str(reenc_path))
-
-        if log_cb:
-            log_cb(t("log_saving_to", "[4/4] Saving to {name}...").format(name=orig_file.name))
-        shutil.copy2(reenc_path, orig_file)
+    SwapEngineDispatcher.dispatch(
+        slot=slot,
+        orig_name=orig_name,
+        target_name=target_name,
+        orig_package=orig_package,
+        target_package=target_package,
+        orig_aes=orig_aes,
+        target_aes=target_aes,
+        pkg_dir=pkg_dir,
+        log_cb=log_cb,
+        rgb_color=rgb_color,
+        rgb_color_flame=rgb_color_flame,
+        rgb_intensity=rgb_intensity,
+        equipped_is_painted=equipped_is_painted,
+        is_boost=is_boost,
+        is_body=is_body,
+        is_wheels=is_wheels,
+        is_decal=is_decal
+    )
 
 
 def swap(
@@ -500,6 +442,7 @@ def swap(
     is_body = target_slot == "body"
     is_boost = target_slot == "rocket boost"
     is_wheels = target_slot == "wheels"
+    is_decal = target_slot == "decal"
     is_paintable = is_body or is_boost or is_wheels
 
     # Chassis de carros (Body), Rocket Boosts e Rodas (Wheels) suportam injeção de cor estável
@@ -537,6 +480,13 @@ def swap(
     if orig_name == target_name and rgb_color is None:
         raise ValueError("Item original e alvo são o mesmo (escolha uma cor para pintar).")
 
+    # Pre-flight check: ensure game folder and backup folder are writable
+    writable, err_reason = check_folder_writable(pkg_dir)
+    if not writable:
+        if err_reason == "permission_denied":
+            raise PermissionError(t("err_permission_denied", "Acesso negado ao gravar na pasta do jogo. Por favor, execute o RL Forge como Administrador!"))
+        raise RuntimeError(f"Não foi possível acessar a pasta do Rocket League: {err_reason}")
+
     # Determina se o item equipado é pintado
     equipped_is_painted = get_item_color(orig.get("Label", "")) is not None
 
@@ -555,20 +505,33 @@ def swap(
         rgb_color=rgb_color,
         rgb_color_flame=rgb_color_flame,
         rgb_intensity=rgb_intensity,
-        is_boost=(target.get("Slot") == "Rocket Boost"),
-        equipped_is_painted=equipped_is_painted
+        is_boost=is_boost,
+        equipped_is_painted=equipped_is_painted,
+        is_body=is_body,
+        is_wheels=is_wheels,
+        is_decal=is_decal,
+        slot=target_slot
     )
 
-    # 2. Swap texture UPK (_T_SF.upk) if they exist
+    # 2. Swap texture UPK (_T_SF.upk) if target requires texture package
     orig_tex_file = Path(pkg_dir) / f"{orig_package}_T_SF.upk"
     target_tex_file = Path(pkg_dir) / f"{target_package}_T_SF.upk"
     
     backup_dir = get_backup_dir(pkg_dir)
     target_tex_backup = backup_dir / f"{target_package}_T_SF.upk"
 
-    if orig_tex_file.exists() and (target_tex_file.exists() or target_tex_backup.exists()):
+    if target_tex_file.exists() or target_tex_backup.exists():
         if log_cb:
             log_cb(t("log_textures_detected", "🎨 Texture packages detected! Performing texture swap..."))
+        
+        # If orig_tex_file doesn't exist, create an empty placeholder so it is backed up as placeholder and cleaned up on restore
+        if not orig_tex_file.exists():
+            try:
+                with open(orig_tex_file, "wb") as f:
+                    f.write(b"TEMP_RL_FORGE_PLACEHOLDER")
+            except Exception:
+                pass
+
         _execute_single_upk_swap(
             orig_name=orig_name,
             target_name=target_name,
@@ -581,8 +544,12 @@ def swap(
             rgb_color=None,  # Texture package does not require coloring
             rgb_color_flame=None,
             rgb_intensity=1.0,
-            is_boost=(target.get("Slot") == "Rocket Boost"),
-            equipped_is_painted=equipped_is_painted
+            is_boost=is_boost,
+            equipped_is_painted=equipped_is_painted,
+            is_body=is_body,
+            is_wheels=is_wheels,
+            is_decal=is_decal,
+            slot=target_slot
         )
 
     if log_cb:
@@ -656,46 +623,126 @@ def decode_combo_code(code: str) -> list | None:
         return None
 
 
+def _resolve_cooked_dir(candidate: Path | str | None) -> str | None:
+    """Verify if candidate directory or its subdirectories contain a valid Rocket League CookedPCConsole."""
+    if not candidate:
+        return None
+    try:
+        p = Path(candidate)
+        if not p.exists():
+            return None
+        # 1. Direct CookedPCConsole
+        if (p / "Startup.upk").exists():
+            return str(p)
+        # 2. Inside game root: TAGame/CookedPCConsole
+        sub1 = p / "TAGame" / "CookedPCConsole"
+        if (sub1 / "Startup.upk").exists():
+            return str(sub1)
+        # 3. Inside folder: rocketleague/TAGame/CookedPCConsole
+        sub2 = p / "rocketleague" / "TAGame" / "CookedPCConsole"
+        if (sub2 / "Startup.upk").exists():
+            return str(sub2)
+    except Exception:
+        pass
+    return None
+
+
 def autodetect_rl_path(platform: str) -> str | None:
     """
     Autodetect Rocket League's CookedPCConsole installation folder for Steam or Epic Games.
-    Uses public Windows registries and game client JSON manifests.
+    Uses public Windows registries, Uninstall keys, game client JSON manifests, and common drive paths.
     """
-    if os.name != 'nt':
+    if os.name != "nt":
         return None
-        
+
     import winreg
-    
+    import re
+    drive_letters = ["C", "D", "E", "F", "G", "H", "I"]
+
+    def _search_uninstall_registry(match_filter) -> str | None:
+        """Search HKLM and HKCU Windows Uninstall registries for matching install locations."""
+        keys_to_search = [
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ]
+        for root_key, reg_path in keys_to_search:
+            try:
+                with winreg.OpenKey(root_key, reg_path) as key:
+                    num_subkeys = winreg.QueryInfoKey(key)[0]
+                    for i in range(num_subkeys):
+                        try:
+                            subkey_name = winreg.EnumKey(key, i)
+                            with winreg.OpenKey(key, subkey_name) as subkey:
+                                display_name = ""
+                                install_loc = ""
+                                try:
+                                    display_name = str(winreg.QueryValueEx(subkey, "DisplayName")[0])
+                                except Exception:
+                                    pass
+                                try:
+                                    install_loc = str(winreg.QueryValueEx(subkey, "InstallLocation")[0])
+                                except Exception:
+                                    pass
+                                if match_filter(subkey_name, display_name):
+                                    res = _resolve_cooked_dir(install_loc)
+                                    if res:
+                                        return res
+                        except Exception:
+                            continue
+            except Exception:
+                continue
+        return None
+
     try:
         if platform == "steam":
             # 1. Search Steam Registry for SteamPath
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
-                steam_path_str = winreg.QueryValueEx(key, "SteamPath")[0]
-            if steam_path_str:
-                steam_path = Path(steam_path_str.replace("/", "\\"))
-                
-                # Check default library location:
-                default_rl = steam_path / "steamapps" / "common" / "rocketleague" / "TAGame" / "CookedPCConsole"
-                if default_rl.exists():
-                    return str(default_rl)
-                
-                # Scan Steam libraryfolders.vdf for custom libraries
-                lib_vdf = steam_path / "steamapps" / "libraryfolders.vdf"
-                if lib_vdf.exists():
-                    import re
-                    with open(lib_vdf, "r", encoding="utf-8", errors="ignore") as f:
-                        content = f.read()
-                    
-                    # Find all library directory paths
-                    paths = re.findall(r'"path"\s+"([^"]+)"', content)
-                    for p in paths:
-                        p_cleaned = Path(p.replace("\\\\", "\\"))
-                        rl_path = p_cleaned / "steamapps" / "common" / "rocketleague" / "TAGame" / "CookedPCConsole"
-                        if rl_path.exists():
-                            return str(rl_path)
-                            
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                    steam_path_str = winreg.QueryValueEx(key, "SteamPath")[0]
+                if steam_path_str:
+                    steam_path = Path(steam_path_str.replace("/", "\\"))
+                    res = _resolve_cooked_dir(steam_path / "steamapps" / "common" / "rocketleague")
+                    if res:
+                        return res
+
+                    # Scan Steam libraryfolders.vdf for custom libraries
+                    lib_vdf = steam_path / "steamapps" / "libraryfolders.vdf"
+                    if lib_vdf.exists():
+                        with open(lib_vdf, "r", encoding="utf-8", errors="ignore") as f:
+                            content = f.read()
+                        paths = re.findall(r'"path"\s+"([^"]+)"', content)
+                        for p in paths:
+                            p_cleaned = Path(p.replace("\\\\", "\\"))
+                            res = _resolve_cooked_dir(p_cleaned / "steamapps" / "common" / "rocketleague")
+                            if res:
+                                return res
+            except Exception:
+                pass
+
+            # 2. Search Windows Uninstall Registry for Steam App 252950
+            uninst_res = _search_uninstall_registry(
+                lambda sub, disp: "252950" in sub or ("rocket league" in disp.lower() and "steam" in disp.lower())
+            )
+            if uninst_res:
+                return uninst_res
+
+            # 3. Fallback scan common Steam directories across all local drives
+            for d in drive_letters:
+                candidates = [
+                    Path(f"{d}:\\SteamLibrary\\steamapps\\common\\rocketleague"),
+                    Path(f"{d}:\\Program Files (x86)\\Steam\\steamapps\\common\\rocketleague"),
+                    Path(f"{d}:\\Program Files\\Steam\\steamapps\\common\\rocketleague"),
+                    Path(f"{d}:\\Steam\\steamapps\\common\\rocketleague"),
+                    Path(f"{d}:\\Games\\SteamLibrary\\steamapps\\common\\rocketleague"),
+                ]
+                for c in candidates:
+                    res = _resolve_cooked_dir(c)
+                    if res:
+                        return res
+
         elif platform == "epic":
-            # 2. Epic Games stores installation manifests under %ProgramData%\Epic\EpicGamesLauncher\Data\Manifests
+            # 1. Search Epic Games Launcher installation manifests
             program_data = os.environ.get("ProgramData")
             if program_data:
                 manifest_dir = Path(program_data) / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
@@ -704,26 +751,69 @@ def autodetect_rl_path(platform: str) -> str | None:
                         try:
                             with open(manifest_file, "r", encoding="utf-8", errors="ignore") as f:
                                 data = json.load(f)
-                            
-                            # Rocket League AppName is commonly "RocketLeague"
-                            if data.get("AppName") == "RocketLeague" or "rocketleague" in data.get("MandatoryAppFolderName", "").lower():
+                            app_name = str(data.get("AppName", "")).lower()
+                            display_name = str(data.get("DisplayName", "")).lower()
+                            mandatory = str(data.get("MandatoryAppFolderName", "")).lower()
+                            if "rocket" in app_name or "rocket" in display_name or "rocketleague" in mandatory:
                                 install_loc = data.get("InstallLocation")
-                                if install_loc:
-                                    rl_path = Path(install_loc) / "TAGame" / "CookedPCConsole"
-                                    if rl_path.exists():
-                                        return str(rl_path)
+                                res = _resolve_cooked_dir(install_loc)
+                                if res:
+                                    return res
                         except Exception:
                             pass
-                            
-            # Fallback Epic games common directories
-            epic_default = Path("C:\\Program Files\\Epic Games\\rocketleague\\TAGame\\CookedPCConsole")
-            if epic_default.exists():
-                return str(epic_default)
-                
+
+            # 2. Search Windows Uninstall Registry for Epic Rocket League
+            uninst_res = _search_uninstall_registry(
+                lambda sub, disp: "rocket league" in disp.lower() and "252950" not in sub
+            )
+            if uninst_res:
+                return uninst_res
+
+            # 3. Fallback scan common Epic Games directories across all local drives
+            for d in drive_letters:
+                candidates = [
+                    Path(f"{d}:\\Program Files\\Epic Games\\rocketleague"),
+                    Path(f"{d}:\\Program Files (x86)\\Epic Games\\rocketleague"),
+                    Path(f"{d}:\\Jogos Epic\\rocketleague"),
+                    Path(f"{d}:\\Epic Games\\rocketleague"),
+                    Path(f"{d}:\\EpicGames\\rocketleague"),
+                    Path(f"{d}:\\Games\\rocketleague"),
+                    Path(f"{d}:\\Games\\Epic Games\\rocketleague"),
+                ]
+                for c in candidates:
+                    res = _resolve_cooked_dir(c)
+                    if res:
+                        return res
+
     except Exception:
-        # Silently absorb registry read issues
         pass
-        
+
     return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UE3 Validator Helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def audit_all_swaps(pkg_dir: str) -> list[dict]:
+    """Audit all currently active item swaps in CookedPCConsole with UE3PackageLoader."""
+    from core.ue3_loader import UE3PackageLoader
+    backups = list_backups(pkg_dir)
+    results = []
+    for b in backups:
+        upk_file = Path(pkg_dir) / b["file"]
+        if upk_file.exists():
+            report = UE3PackageLoader.validate_file(upk_file)
+            report["item_name"] = b["name"]
+            report["friendly_name"] = prettify_filename(b["name"])
+            results.append(report)
+    return results
+
+
+def validate_upk_file(file_path: str | Path) -> dict:
+    """Validate any UPK file with UE3PackageLoader."""
+    from core.ue3_loader import UE3PackageLoader
+    return UE3PackageLoader.validate_file(file_path)
+
 
 

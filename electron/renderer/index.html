@@ -22,7 +22,7 @@
   <div id="titlebar-logo">
     <span class="logo-rocket">🚀</span>
     <span class="logo-text">RL <strong>Forge</strong></span>
-    <span id="app-version" class="version-badge">v2.0.2</span>
+    <span id="app-version" class="version-badge">v2.1.0</span>
   </div>
 
   <!-- Platform toggle -->
@@ -40,14 +40,14 @@
   <div id="titlebar-path">
     <div class="path-wrapper">
       <span class="path-icon">📁</span>
-      <input id="folder-display" class="path-input" readonly placeholder="Selecione a pasta CookedPCConsole..." />
+      <input id="folder-display" class="path-input" readonly placeholder="Selecione a pasta CookedPCConsole..." data-i18n-placeholder="folder_placeholder" />
     </div>
-    <button class="btn-icon" id="btn-browse" title="Selecionar pasta">
+    <button class="btn-icon" id="btn-browse" title="Selecionar pasta" data-i18n-title="title_browse">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
       </svg>
     </button>
-    <button class="btn-icon btn-detect" id="btn-autodetect" title="Auto-detectar pasta">
+    <button class="btn-icon btn-detect" id="btn-autodetect" title="Auto-detectar pasta" data-i18n-title="title_autodetect">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
       </svg>
@@ -55,7 +55,7 @@
   </div>
 
   <div id="titlebar-actions">
-    <button class="btn-flat" id="btn-update-items" title="Atualizar itens">
+    <button class="btn-flat" id="btn-update-items" title="Atualizar itens" data-i18n-title="title_update_items">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
         <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
@@ -63,7 +63,7 @@
       <span data-i18n="btn_update_items">☁️ Atualizar</span>
     </button>
     <div class="lang-toggle">
-      <button class="lang-btn active" id="btn-lang-pt" data-lang="pt-BR">PT</button>
+      <button class="lang-btn" id="btn-lang-pt" data-lang="pt-BR">PT</button>
       <button class="lang-btn" id="btn-lang-en" data-lang="en">EN</button>
     </div>
     <button class="btn-flat btn-discord" id="btn-discord" title="Discord">
@@ -72,7 +72,7 @@
       </svg>
       <span>Discord</span>
     </button>
-    <div id="game-status" class="game-status offline" title="Status do Rocket League">
+    <div id="game-status" class="game-status offline" title="Status do Rocket League" data-i18n-title="title_game_status">
       <span class="status-dot"></span>
       <span class="status-text">RL</span>
     </div>
@@ -115,6 +115,13 @@
     </svg>
     <span data-i18n="tab_backups">Backups</span>
   </button>
+  <button class="tab" data-tab="validator">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+      <polyline points="9 12 11 14 15 10"/>
+    </svg>
+    <span data-i18n="tab_validator">Validador</span>
+  </button>
   <button class="tab" data-tab="credits">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
@@ -149,7 +156,7 @@
         <div class="card-list" id="orig-list">
           <div class="loading-cards">
             <div class="spinner"></div>
-            <span>Carregando itens...</span>
+            <span data-i18n="loading_items">Carregando itens...</span>
           </div>
         </div>
       </section>
@@ -254,7 +261,7 @@
         <div class="card-list" id="target-list">
           <div class="loading-cards">
             <div class="spinner"></div>
-            <span>Carregando itens...</span>
+            <span data-i18n="loading_items">Carregando itens...</span>
           </div>
         </div>
       </section>
@@ -300,13 +307,79 @@
     </div>
   </div>
 
+  <!-- ── VALIDATOR TAB ─────────────────────────────────────────────────────── -->
+  <div id="tab-validator" class="tab-panel">
+    <div class="validator-layout">
+      <!-- Top banner: Overall health -->
+      <div class="validator-banner safe" id="validator-status-banner">
+        <div class="banner-icon" id="validator-banner-icon">🛡️</div>
+        <div class="banner-info">
+          <h3 id="validator-banner-title" data-i18n="validator_banner_title">Todos os Itens Modificados Estão 100% Seguros</h3>
+          <p id="validator-banner-subtitle" data-i18n="validator_banner_sub">Nenhum risco de crash ou leitura além dos limites detectado nos pacotes UPK.</p>
+        </div>
+        <div class="banner-actions">
+          <button class="btn-primary" id="btn-run-audit">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+            </svg>
+            <span data-i18n="validator_btn_audit">Auditar Meus Swaps</span>
+          </button>
+          <button class="btn-outline" id="btn-inspect-upk">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
+            </svg>
+            <span data-i18n="validator_btn_inspect">Inspecionar UPK...</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Main grid: Active Swaps Audit Table & UE3 Diagnostic Console -->
+      <div class="validator-grid">
+        <div class="validator-card">
+          <div class="card-header">
+            <span class="card-title" data-i18n="validator_swaps_title">📦 ITENS MODIFICADOS NO JOGO</span>
+            <span class="badge badge-count" id="validator-items-count">0 itens</span>
+          </div>
+          <div class="table-container">
+            <table class="validator-table" id="validator-table">
+              <thead>
+                <tr>
+                  <th data-i18n="validator_col_item">Item Modificado</th>
+                  <th data-i18n="validator_col_chunks">Chunks</th>
+                  <th data-i18n="validator_col_size">Tamanho</th>
+                  <th data-i18n="validator_col_status">Status UE3</th>
+                  <th data-i18n="validator_col_actions">Ação</th>
+                </tr>
+              </thead>
+              <tbody id="validator-list">
+                <tr>
+                  <td colspan="5" class="empty-cell" data-i18n="validator_loading">Carregando auditoria...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="validator-card">
+          <div class="card-header">
+            <span class="card-title" data-i18n="validator_console_title">💻 DIAGNÓSTICO DO LINKER UE3</span>
+            <button class="btn-xs btn-outline" id="btn-clear-validator-console" data-i18n="btn_clear">Limpar</button>
+          </div>
+          <div class="validator-console" id="validator-console">
+            <div class="console-line system">[UE3PackageLoader] Emulador de Carregamento Pronto.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ── CREDITS TAB ───────────────────────────────────────────────────────── -->
   <div id="tab-credits" class="tab-panel">
     <div class="credits-layout">
       <div class="credits-logo">
         <span class="credits-rocket">🚀</span>
         <h1 class="credits-title">RL <strong>Forge</strong></h1>
-        <p class="credits-version" id="credits-version">v2.0.2 — GNU GPL v3.0</p>
+        <p class="credits-version" id="credits-version">v2.1.0 — GNU GPL v3.0</p>
       </div>
       <div class="credits-body" id="credits-body">
         <p>Desenvolvido por <strong>TheDroid</strong> com amor para a comunidade.</p>
@@ -318,7 +391,7 @@
         <p>O código-fonte do RL Forge é aberto e livre sob a <strong>GNU GPL v3.0</strong>.</p>
       </div>
       <div class="credits-links">
-        <button class="btn-outline" id="btn-changelog">📋 Changelog</button>
+        <button class="btn-outline" id="btn-changelog" data-i18n="btn_changelog">📋 Changelog</button>
       </div>
     </div>
   </div>
@@ -336,8 +409,8 @@
       <textarea id="modal-input" class="modal-input" rows="3" placeholder="..."></textarea>
     </div>
     <div class="modal-actions">
-      <button class="btn-outline" id="modal-cancel">Cancelar</button>
-      <button class="btn-primary" id="modal-confirm">Confirmar</button>
+      <button class="btn-outline" id="modal-cancel" data-i18n="btn_cancel">Cancelar</button>
+      <button class="btn-primary" id="modal-confirm" data-i18n="btn_confirm">Confirmar</button>
     </div>
   </div>
 </div>
@@ -346,11 +419,71 @@
 <div id="save-combo-modal" class="modal-overlay hidden">
   <div class="modal-box">
     <h3 class="modal-title" data-i18n="btn_save_combo">💾 Salvar Combo</h3>
-    <p class="modal-body">Dê um nome para este combo:</p>
-    <input type="text" id="save-combo-name" class="modal-input-line" placeholder="Ex: Fennec TW Boost..." />
+    <p class="modal-body" data-i18n="save_combo_prompt">Dê um nome para este combo:</p>
+    <input type="text" id="save-combo-name" class="modal-input-line" placeholder="Ex: Fennec TW Boost..." data-i18n-placeholder="save_combo_placeholder" />
     <div class="modal-actions">
-      <button class="btn-outline" id="save-combo-cancel">Cancelar</button>
-      <button class="btn-primary" id="save-combo-confirm">Salvar</button>
+      <button class="btn-outline" id="save-combo-cancel" data-i18n="btn_cancel">Cancelar</button>
+      <button class="btn-primary" id="save-combo-confirm" data-i18n="btn_save">Salvar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Post-Swap Garage Guide Modal -->
+<div id="post-swap-modal" class="modal-overlay hidden">
+  <div class="modal-box modal-guide">
+    <div class="modal-badge-success">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+    </div>
+    <h3 class="modal-title" data-i18n="garage_guide_title">Como usar na Garagem</h3>
+    <p class="modal-subtitle" data-i18n="garage_guide_subtitle">Swap aplicado com sucesso nos arquivos do Rocket League!</p>
+    
+    <div class="guide-steps">
+      <div class="guide-step-card">
+        <span class="guide-step-num">1</span>
+        <div class="guide-step-content">
+          <h4 data-i18n="garage_guide_equip_title">Equipe este item na Garagem:</h4>
+          <div class="guide-item-name equip-name" id="guide-equip-item">Nome do Item</div>
+          <p class="guide-hint" data-i18n="garage_guide_equip_hint">O Rocket League precisa carregar este item do seu inventário.</p>
+        </div>
+      </div>
+      
+      <div class="guide-arrow">➔</div>
+
+      <div class="guide-step-card highlight">
+        <span class="guide-step-num">2</span>
+        <div class="guide-step-content">
+          <h4 data-i18n="garage_guide_target_title">Em campo e treino você verá:</h4>
+          <div class="guide-item-name target-name" id="guide-target-item">Item Alvo</div>
+          <p class="guide-hint" data-i18n="garage_guide_target_hint">Visual 100% aplicado pelo RL Forge.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-guide-footer">
+      <label class="modal-checkbox-label">
+        <input type="checkbox" id="chk-dont-show-guide" />
+        <span data-i18n="garage_guide_dont_show">Não mostrar este aviso novamente</span>
+      </label>
+      <button class="btn-primary btn-large" id="btn-guide-got-it" data-i18n="garage_guide_got_it">Entendi, ir para o jogo!</button>
+    </div>
+  </div>
+</div>
+
+<!-- Error Diagnosis Modal -->
+<div id="error-diagnosis-modal" class="modal-overlay hidden">
+  <div class="modal-box modal-diag">
+    <div class="modal-badge-error">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+    </div>
+    <h3 class="modal-title" id="diag-title" data-i18n="error_diag_title">Diagnóstico de Erro no Swap</h3>
+    <p class="modal-body" id="diag-body">Mensagem detalhada do erro...</p>
+    <div class="diag-help-box" id="diag-help-box">
+      <span class="diag-help-icon">💡</span>
+      <span id="diag-help-text">Dica de resolução...</span>
+    </div>
+    <div class="modal-actions" id="diag-actions">
+      <button class="btn-outline" id="diag-close" data-i18n="btn_close">Fechar</button>
+      <button class="btn-primary" id="diag-action-btn" data-i18n="btn_retry">Tentar Novamente</button>
     </div>
   </div>
 </div>

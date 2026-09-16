@@ -19,7 +19,7 @@ from core.swapper import (
     filter_products, get_slots, swap, restore_item, restore_all, list_backups,
     get_color_variants, get_item_color, RL_PAINT_COLORS,
     prettify_filename, autodetect_rl_path, encode_combo_code, decode_combo_code,
-    get_base_label
+    get_base_label, audit_all_swaps, validate_upk_file
 )
 from core.utils import get_data_dir, is_game_running
 from core.i18n import TRANSLATIONS, set_language, t
@@ -146,7 +146,7 @@ def do_swap():
     if is_game_running():
         err = t("err_game_running", "Cannot modify game files while Rocket League is running. Please close the game and try again.")
         err_log = t("log_err_game_running", "❌ Safety Error: Rocket League is running! Close the game before swapping or restoring.")
-        return jsonify({"ok": False, "error": err, "logs": [err_log]}), 400
+        return jsonify({"ok": False, "error_type": "game_running", "error": err, "logs": [err_log]}), 400
 
     data            = request.get_json(force=True)
     orig_name       = data.get("orig_name")
@@ -215,10 +215,25 @@ def do_swap():
              rgb_color=rgb_color,
              rgb_color_flame=rgb_color_flame,
              rgb_intensity=rgb_intensity)
-        return jsonify({"ok": True, "logs": logs})
+        return jsonify({
+            "ok": True,
+            "logs": logs,
+            "orig_item": {
+                "name": orig.get("Name"),
+                "label": orig.get("Label")
+            },
+            "target_item": {
+                "name": target.get("Name"),
+                "label": target.get("Label")
+            }
+        })
+    except PermissionError as e:
+        msg = str(e)
+        logs.append(t("err_prefix", "❌ Error: {error}").format(error=msg))
+        return jsonify({"ok": False, "error_type": "permission_denied", "error": msg, "logs": logs}), 403
     except Exception as e:
         logs.append(t("err_prefix", "❌ Error: {error}").format(error=str(e)))
-        return jsonify({"ok": False, "error": str(e), "logs": logs}), 500
+        return jsonify({"ok": False, "error_type": "general_error", "error": str(e), "logs": logs}), 500
 
 
 @app.route("/api/restore", methods=["POST"])
@@ -336,6 +351,35 @@ def get_paint_colors():
 @app.route("/api/game-running", methods=["GET"])
 def game_running():
     return jsonify({"running": is_game_running()})
+
+
+# ─── Validator ────────────────────────────────────────────────────────────────
+@app.route("/api/validator/audit-swaps", methods=["POST"])
+def validator_audit_swaps():
+    cfg = load_config()
+    platform = cfg.get("active_platform", "epic")
+    pkg_dir = cfg.get("cooked_dir") or autodetect_rl_path(platform)
+    if not pkg_dir:
+        return jsonify({"ok": False, "error": "Pasta CookedPCConsole não configurada."}), 400
+    try:
+        results = audit_all_swaps(pkg_dir)
+        all_safe = all(r.get("is_valid", False) for r in results)
+        return jsonify({"ok": True, "items": results, "all_safe": all_safe})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/validator/check-file", methods=["POST"])
+def validator_check_file():
+    data = request.get_json(force=True)
+    file_path = data.get("file_path")
+    if not file_path:
+        return jsonify({"ok": False, "error": "Caminho do arquivo não fornecido."}), 400
+    try:
+        report = validate_upk_file(file_path)
+        return jsonify({"ok": True, "report": report})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
 
 
 # ─── Static: images ───────────────────────────────────────────────────────────
