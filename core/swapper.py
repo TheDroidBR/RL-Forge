@@ -9,7 +9,7 @@ import csv
 import json
 import requests
 from pathlib import Path
-from core.utils import get_data_dir
+from core.utils import get_base_dir, get_data_dir
 from core.i18n import t
 from .upk import (
     decrypt_upk, encrypt_upk, patch_names,
@@ -18,9 +18,11 @@ from .upk import (
 )
 
 PRODUCTS_URL = "https://raw.githubusercontent.com/ShinyEmii/Toga-Files/refs/heads/master/products.csv"
+AUTO_UPDATE_INTERVAL_SEC = 6 * 3600  # 6 hours
 
 CONFIG_FILE  = get_data_dir() / "data" / "config.json"
 CSV_FILE     = get_data_dir() / "data" / "products.csv"
+BUNDLED_CSV_FILE = get_base_dir() / "data" / "products.csv"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -43,23 +45,171 @@ def save_config(cfg: dict) -> None:
 # Products CSV
 # ─────────────────────────────────────────────────────────────────────────────
 
-def fetch_products_csv(progress_cb=None) -> None:
-    """Download the latest products.csv from Toga-Files."""
+def _count_csv_items(path: Path) -> int:
+    if not path.exists():
+        return 0
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            return sum(1 for row in reader if row.get("Name", "").strip())
+    except Exception:
+        return 0
+
+
+def _validate_products_csv_bytes(raw: bytes) -> tuple[bool, int, str | None]:
+    """Verify downloaded CSV is valid UTF-8, has required columns, and enough rows."""
+    import io
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        return False, 0, f"Invalid UTF-8 CSV: {e}"
+    reader = csv.DictReader(io.StringIO(text))
+    fields = set(reader.fieldnames or [])
+    if not {"ID", "Name", "Label", "Slot"}.issubset(fields):
+        return False, 0, f"Missing required CSV columns: {sorted(fields)}"
+    count = sum(1 for row in reader if row.get("Name", "").strip())
+    if count < 1000:
+        return False, count, f"Suspiciously small products.csv ({count} items)"
+    return True, count, None
+
+
+def fetch_products_csv(progress_cb=None, force: bool = True) -> dict:
+    """
+    Download the latest products.csv from Toga-Files safely and atomically.
+    Uses ETag (If-None-Match) + SHA-256 + cooldown when force=False so startup
+    auto-updates are fast, low-bandwidth, and never corrupt the local database.
+    """
+    import hashlib
+    import time
+
+    now = time.time()
+    cfg = load_config()
+    prev_count = _count_csv_items(CSV_FILE)
+    last_check = float(cfg.get("products_last_check", 0) or 0)
+
+    if not force and CSV_FILE.exists() and (now - last_check) < AUTO_UPDATE_INTERVAL_SEC:
+        return {
+            "updated": False,
+            "skipped": True,
+            "not_modified": False,
+            "count": prev_count,
+            "previous_count": prev_count,
+            "added": 0,
+        }
+
     if progress_cb:
         progress_cb("Baixando products.csv...")
-    resp = requests.get(PRODUCTS_URL, timeout=20)
+
+    headers = {"User-Agent": "RL-Forge-Updater"}
+    saved_etag = cfg.get("products_etag", "")
+    if not force and saved_etag and CSV_FILE.exists():
+        headers["If-None-Match"] = saved_etag
+
+    try:
+        resp = requests.get(PRODUCTS_URL, headers=headers, timeout=15 if not force else 20)
+    except Exception as e:
+        if force:
+            raise
+        return {
+            "updated": False,
+            "skipped": False,
+            "offline": True,
+            "error": str(e),
+            "count": prev_count,
+            "previous_count": prev_count,
+            "added": 0,
+        }
+
+    if resp.status_code == 304:
+        cfg["products_last_check"] = now
+        save_config(cfg)
+        return {
+            "updated": False,
+            "skipped": False,
+            "not_modified": True,
+            "count": prev_count,
+            "previous_count": prev_count,
+            "added": 0,
+        }
+
     resp.raise_for_status()
+    raw = resp.content
+
+    valid, new_count, err = _validate_products_csv_bytes(raw)
+    if not valid:
+        raise ValueError(f"products.csv remoto inválido: {err}")
+
+    new_sha = hashlib.sha256(raw).hexdigest()
+    local_sha = ""
+    if CSV_FILE.exists():
+        try:
+            local_sha = hashlib.sha256(CSV_FILE.read_bytes()).hexdigest()
+        except Exception:
+            local_sha = ""
+
+    new_etag = resp.headers.get("ETag", "")
+    if new_sha == local_sha:
+        cfg["products_last_check"] = now
+        if new_etag:
+            cfg["products_etag"] = new_etag
+        cfg["products_sha256"] = new_sha
+        cfg["products_count"] = new_count
+        save_config(cfg)
+        return {
+            "updated": False,
+            "skipped": False,
+            "not_modified": True,
+            "count": new_count,
+            "previous_count": prev_count,
+            "added": 0,
+        }
+
     CSV_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(CSV_FILE, "wb") as f:
-        f.write(resp.content)
+    tmp_path = CSV_FILE.with_suffix(".tmp_csv")
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(raw)
+        os.replace(tmp_path, CSV_FILE)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+
+    cfg["products_last_check"] = now
+    if new_etag:
+        cfg["products_etag"] = new_etag
+    cfg["products_sha256"] = new_sha
+    cfg["products_count"] = new_count
+    save_config(cfg)
+
     if progress_cb:
-        progress_cb("products.csv atualizado com sucesso!")
+        progress_cb(f"products.csv atualizado com sucesso! ({new_count} itens)")
+
+    return {
+        "updated": True,
+        "skipped": False,
+        "not_modified": False,
+        "count": new_count,
+        "previous_count": prev_count,
+        "added": max(0, new_count - prev_count),
+    }
+
 
 def load_products() -> list[dict]:
-    """Load all products from the local CSV."""
-    if not CSV_FILE.exists():
+    """Load all products from the persistent CSV, falling back to the bundled CSV if missing."""
+    csv_path = CSV_FILE
+    if not csv_path.exists() and BUNDLED_CSV_FILE.exists():
+        try:
+            CSV_FILE.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(BUNDLED_CSV_FILE, CSV_FILE)
+            csv_path = CSV_FILE
+        except Exception:
+            csv_path = BUNDLED_CSV_FILE
+    if not csv_path.exists():
         return []
-    with open(CSV_FILE, newline="", encoding="utf-8-sig") as f:
+    with open(csv_path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         return [row for row in reader if row.get("Name", "").strip()]
 
@@ -212,40 +362,283 @@ def get_backup_dir(pkg_dir: str) -> Path:
     suffix = "_Epic" if platform == "epic" else "_Steam"
     return Path(pkg_dir).parent / f"_RL_Forge_Backups{suffix}"
 
+def _get_manifest_path(pkg_dir: str) -> Path:
+    return get_backup_dir(pkg_dir) / "active_swaps.json"
+
+
+def _file_sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _rgb_tuple_to_hex(rgb: tuple[float, float, float] | None) -> str | None:
+    if rgb is None:
+        return None
+    r, g, b = [max(0, min(255, round(c * 255))) for c in rgb]
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def load_active_swaps(pkg_dir: str) -> dict[str, dict]:
+    """Load persisted swap recipes stored alongside backups for the active platform."""
+    mpath = _get_manifest_path(pkg_dir)
+    if not mpath.exists():
+        return {}
+    try:
+        with open(mpath, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_active_swaps(pkg_dir: str, swaps_map: dict[str, dict]) -> None:
+    mpath = _get_manifest_path(pkg_dir)
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    tmp = mpath.with_suffix(".tmp_json")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(swaps_map, f, indent=2)
+        os.replace(tmp, mpath)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+
+
+def record_active_swap(
+    pkg_dir: str,
+    orig: dict,
+    target: dict,
+    rgb_color: tuple[float, float, float] | None = None,
+    rgb_color_flame: tuple[float, float, float] | None = None,
+    rgb_intensity: float = 1.0,
+    neon_preset: str | None = None,
+    neon_color: str | None = None,
+    neon_color_2: str | None = None,
+) -> None:
+    """Persist swap recipe + applied file hash so swaps can be repaired after a game update."""
+    import time
+    orig_name = orig["Name"].strip()
+    target_name = target["Name"].strip()
+    orig_pkg = orig.get("Package", "").strip() or orig_name
+    target_pkg = target.get("Package", "").strip() or target_name
+    game_file = Path(pkg_dir) / f"{orig_pkg}_SF.upk"
+    if not game_file.exists():
+        return
+
+    tex_file = Path(pkg_dir) / f"{orig_pkg}_T_SF.upk"
+    swaps_map = load_active_swaps(pkg_dir)
+    swaps_map[orig_pkg] = {
+        "orig_name": orig_name,
+        "target_name": target_name,
+        "orig_package": orig_pkg,
+        "target_package": target_pkg,
+        "slot": target.get("Slot", "").strip() or orig.get("Slot", "").strip(),
+        "hex_color": _rgb_tuple_to_hex(rgb_color),
+        "hex_color_flame": _rgb_tuple_to_hex(rgb_color_flame),
+        "rgb_intensity": float(rgb_intensity),
+        "neon_preset": neon_preset if (neon_preset and neon_preset != "off") else None,
+        "neon_color": neon_color if (neon_preset and neon_preset != "off") else None,
+        "neon_color_2": neon_color_2 if (neon_preset and neon_preset != "off") else None,
+        "applied_sha256": _file_sha256(game_file),
+        "applied_size": game_file.stat().st_size,
+        "tex_applied_sha256": _file_sha256(tex_file) if tex_file.exists() else None,
+        "applied_at": time.time(),
+    }
+    save_active_swaps(pkg_dir, swaps_map)
+
+
 def list_backups(pkg_dir: str) -> list[dict]:
-    """Return list of active swaps (files that have a backup)."""
+    """Return list of active swaps (files that have a backup), including update-repair status."""
     backup_dir = get_backup_dir(pkg_dir)
     if not backup_dir.exists():
         return []
+    manifest = load_active_swaps(pkg_dir)
+    products_by_name = {p["Name"]: p for p in load_products()} if manifest else {}
     result = []
     for upk in backup_dir.glob("*_SF.upk"):
         if upk.name.endswith("_T_SF.upk"):
             continue
-        
-        # Check physical existence in the game's CookedPCConsole directory
+
+        item_pkg = upk.stem.replace("_SF", "")
         game_file = Path(pkg_dir) / upk.name
         exists_in_game = game_file.exists()
-        
-        # Check size and readability of the backup file
+
         try:
             backup_size = upk.stat().st_size
-            # Try reading a few bytes to verify it's readable and not locked/corrupted
             with open(upk, "rb") as f:
                 f.read(10)
             is_readable = True
         except Exception:
             backup_size = 0
             is_readable = False
-            
+
+        recipe = manifest.get(item_pkg)
+        has_recipe = recipe is not None
+        needs_repair = False
+        target_label = None
+        orig_label = None
+        if recipe:
+            t_item = products_by_name.get(recipe.get("target_name", ""))
+            o_item = products_by_name.get(recipe.get("orig_name", ""))
+            target_label = (t_item.get("Label") if t_item else None) or recipe.get("target_name")
+            orig_label = (o_item.get("Label") if o_item else None) or recipe.get("orig_name")
+            if not exists_in_game:
+                needs_repair = True
+            else:
+                try:
+                    cur_sz = game_file.stat().st_size
+                    expected_sz = recipe.get("applied_size")
+                    expected_sha = recipe.get("applied_sha256")
+                    if expected_sz is not None and cur_sz != expected_sz:
+                        needs_repair = True
+                    elif expected_sha and _file_sha256(game_file) != expected_sha:
+                        needs_repair = True
+                except Exception:
+                    needs_repair = True
+
         result.append({
-            "name":           upk.stem.replace("_SF", ""),
+            "name":           item_pkg,
             "file":           upk.name,
             "backup_path":    str(upk),
             "exists_in_game": exists_in_game,
             "backup_size":    backup_size,
-            "is_readable":    is_readable
+            "is_readable":    is_readable,
+            "has_recipe":     has_recipe,
+            "needs_repair":   needs_repair,
+            "target_name":    recipe.get("target_name") if recipe else None,
+            "target_label":   target_label,
+            "orig_label":     orig_label,
         })
     return result
+
+
+def repair_all_swaps(pkg_dir: str, only_outdated: bool = False, log_cb=None) -> dict:
+    """
+    Re-apply all recorded swaps after a Rocket League update resets CookedPCConsole files.
+    When a file in CookedPCConsole no longer matches the recorded applied SHA-256 (i.e. was
+    overwritten by an official game update), its backup is refreshed with the new original
+    file BEFORE re-applying the swap so future restores always return the current game build.
+    """
+    writable, err_reason = check_folder_writable(pkg_dir)
+    if not writable:
+        if err_reason == "permission_denied":
+            raise PermissionError(t("err_permission_denied", "Acesso negado ao gravar na pasta do jogo. Por favor, execute o RL Forge como Administrador!"))
+        raise RuntimeError(f"Não foi possível acessar a pasta do Rocket League: {err_reason}")
+
+    manifest = load_active_swaps(pkg_dir)
+    if not manifest:
+        return {
+            "total": 0,
+            "repaired": 0,
+            "skipped": 0,
+            "failed": 0,
+            "errors": [],
+        }
+
+    products_by_name = {p["Name"]: p for p in load_products()}
+    backup_dir = get_backup_dir(pkg_dir)
+    repaired = skipped = failed = 0
+    errors: list[str] = []
+
+    def _hex_to_rgb(hx: str | None) -> tuple[float, float, float] | None:
+        if not hx:
+            return None
+        h = hx.lstrip("#")
+        if len(h) != 6:
+            return None
+        return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
+
+    for pkg_key, recipe in list(manifest.items()):
+        orig_name = recipe.get("orig_name", "")
+        target_name = recipe.get("target_name", "")
+        orig_pkg = recipe.get("orig_package", pkg_key)
+        game_file = Path(pkg_dir) / f"{orig_pkg}_SF.upk"
+        game_tex = Path(pkg_dir) / f"{orig_pkg}_T_SF.upk"
+        backup_file = backup_dir / f"{orig_pkg}_SF.upk"
+        backup_tex = backup_dir / f"{orig_pkg}_T_SF.upk"
+
+        expected_sha = recipe.get("applied_sha256")
+        file_changed = True
+        if game_file.exists() and expected_sha:
+            try:
+                file_changed = _file_sha256(game_file) != expected_sha
+            except Exception:
+                file_changed = True
+
+        if only_outdated and not file_changed:
+            skipped += 1
+            if log_cb:
+                log_cb(f"⏭️ {orig_pkg}: já está aplicado, pulando.")
+            continue
+
+        orig_item = products_by_name.get(orig_name)
+        target_item = products_by_name.get(target_name)
+        if not orig_item or not target_item:
+            failed += 1
+            msg = f"{orig_pkg}: item não encontrado no products.csv ({orig_name} -> {target_name})"
+            errors.append(msg)
+            if log_cb:
+                log_cb(f"❌ {msg}")
+            continue
+
+        # Refresh backup with the newly updated official game file before re-applying
+        if file_changed and game_file.exists() and game_file.stat().st_size > 10240:
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(game_file, backup_file)
+            if log_cb:
+                log_cb(f"🔄 Backup atualizado com a nova versão do jogo: {backup_file.name}")
+            if game_tex.exists() and game_tex.stat().st_size > 256:
+                tex_sha = recipe.get("tex_applied_sha256")
+                if not tex_sha or _file_sha256(game_tex) != tex_sha:
+                    shutil.copy2(game_tex, backup_tex)
+
+        # Also refresh target backup if target itself was previously backed up and updated by the game
+        target_pkg = recipe.get("target_package", target_name)
+        if target_pkg.lower() not in manifest:
+            target_bkp = backup_dir / f"{target_pkg}_SF.upk"
+            target_game = Path(pkg_dir) / f"{target_pkg}_SF.upk"
+            if target_bkp.exists() and target_game.exists() and target_game.stat().st_size > 10240:
+                if _file_sha256(target_game) != _file_sha256(target_bkp):
+                    shutil.copy2(target_game, target_bkp)
+
+        if log_cb:
+            log_cb(f"🔧 Reparando: {orig_item.get('Label', orig_name)} → {target_item.get('Label', target_name)}")
+
+        try:
+            swap(
+                orig_item,
+                target_item,
+                pkg_dir,
+                log_cb=log_cb,
+                rgb_color=_hex_to_rgb(recipe.get("hex_color")),
+                rgb_color_flame=_hex_to_rgb(recipe.get("hex_color_flame")),
+                rgb_intensity=float(recipe.get("rgb_intensity", 1.0)),
+                neon_preset=recipe.get("neon_preset"),
+                neon_color=recipe.get("neon_color"),
+                neon_color_2=recipe.get("neon_color_2"),
+            )
+            repaired += 1
+        except Exception as e:
+            failed += 1
+            msg = f"{orig_pkg}: {e}"
+            errors.append(msg)
+            if log_cb:
+                log_cb(f"❌ Falha ao reparar {orig_pkg}: {e}")
+
+    return {
+        "total": len(manifest),
+        "repaired": repaired,
+        "skipped": skipped,
+        "failed": failed,
+        "errors": errors,
+    }
 
 def restore_item(item_name: str, pkg_dir: str, log_cb=None) -> None:
     """Restore a single item from backup."""
@@ -272,6 +665,12 @@ def restore_item(item_name: str, pkg_dir: str, log_cb=None) -> None:
             backup_tex.unlink()
         if log_cb:
             log_cb(t("log_restored_textures", "🎨 Restored textures for: {name}").format(name=item_name))
+
+    # Remove entry from active_swaps manifest
+    swaps_map = load_active_swaps(pkg_dir)
+    if item_name in swaps_map:
+        swaps_map.pop(item_name, None)
+        save_active_swaps(pkg_dir, swaps_map)
 
 def restore_all(pkg_dir: str, log_cb=None) -> None:
     """Restore all backed-up items."""
@@ -380,7 +779,10 @@ def _execute_single_upk_swap(
     is_body: bool = False,
     is_wheels: bool = False,
     is_decal: bool = False,
-    slot: str | None = None
+    slot: str | None = None,
+    neon_preset: str | None = None,
+    neon_color: str | None = None,
+    neon_color_2: str | None = None,
 ) -> None:
     """
     Delega a execução de swap para o motor especializado através do SwapEngineDispatcher.
@@ -415,7 +817,10 @@ def _execute_single_upk_swap(
         is_boost=is_boost,
         is_body=is_body,
         is_wheels=is_wheels,
-        is_decal=is_decal
+        is_decal=is_decal,
+        neon_preset=neon_preset,
+        neon_color=neon_color,
+        neon_color_2=neon_color_2,
     )
 
 
@@ -426,7 +831,10 @@ def swap(
     log_cb=None,
     rgb_color: tuple[float, float, float] | None = None,
     rgb_color_flame: tuple[float, float, float] | None = None,
-    rgb_intensity: float = 1.0
+    rgb_intensity: float = 1.0,
+    neon_preset: str | None = None,
+    neon_color: str | None = None,
+    neon_color_2: str | None = None,
 ) -> None:
     """
     Swap target package to look like orig (locally, client-side only).
@@ -444,6 +852,15 @@ def swap(
     is_wheels = target_slot == "wheels"
     is_decal = target_slot == "decal"
     is_paintable = is_body or is_boost or is_wheels
+
+    eff_neon_preset = (neon_preset or "").strip().lower() if is_body else ""
+    if not eff_neon_preset or eff_neon_preset == "off":
+        eff_neon_preset = None
+        eff_neon_color = None
+        eff_neon_color_2 = None
+    else:
+        eff_neon_color = neon_color
+        eff_neon_color_2 = neon_color_2
 
     # Chassis de carros (Body), Rocket Boosts e Rodas (Wheels) suportam injeção de cor estável
     if not is_paintable:
@@ -477,8 +894,36 @@ def swap(
     if "cannonboy" in orig_name.lower() or "cannonboy" in target_name.lower():
         raise ValueError(t("triton_disabled_msg"))
 
-    if orig_name == target_name and rgb_color is None:
-        raise ValueError("Item original e alvo são o mesmo (escolha uma cor para pintar).")
+    if orig_name == target_name and rgb_color is None and not eff_neon_preset:
+        raise ValueError("Item original e alvo são o mesmo (escolha uma cor ou neon).")
+
+    # Block non-swappable slots that have no standalone UPK packages
+    unsupported_slots = {"bot", "player title", "logo", "crate", "blueprint"}
+    if target_slot in unsupported_slots or orig.get("Slot", "").strip().lower() in unsupported_slots:
+        raise ValueError(
+            f"O slot '{target.get('Slot') or orig.get('Slot')}' não suporta swap seguro "
+            "(não possui pacote UPK individual ou compartilha um contêiner global do jogo)."
+        )
+
+    # Guard against cross-swapping large shared multi-item packages (e.g. MX_Anthems_*, *_premium_skins,
+    # explosion_esports*) because replacing a shared UPK removes all other items inside it and crashes.
+    # Small multi-entry packages (like explosion_basic with 4 Standard variants or wheel_soccerball) remain allowed.
+    if orig_package.lower() != target_package.lower():
+        all_products = load_products()
+        for label_pkg in (orig_package, target_package):
+            pkg_low = label_pkg.lower()
+            shared_items = [
+                p for p in all_products
+                if (p.get("Package", "").strip() or p.get("Name", "").strip()).lower() == pkg_low
+            ]
+            distinct_bases = {get_base_label(p.get("Label", "")).lower() for p in shared_items if p.get("Label")}
+            is_anthem_pack = pkg_low.startswith("mx_anthems_") and len(distinct_bases) > 1
+            if is_anthem_pack or len(distinct_bases) >= 5:
+                raise ValueError(
+                    f"O pacote '{label_pkg}_SF.upk' é compartilhado por {len(shared_items)} itens diferentes. "
+                    "Substituí-lo inteiro removeria os outros itens do jogo e causaria crash. "
+                    "Escolha itens que tenham pacote UPK individual."
+                )
 
     # Pre-flight check: ensure game folder and backup folder are writable
     writable, err_reason = check_folder_writable(pkg_dir)
@@ -510,7 +955,10 @@ def swap(
         is_body=is_body,
         is_wheels=is_wheels,
         is_decal=is_decal,
-        slot=target_slot
+        slot=target_slot,
+        neon_preset=eff_neon_preset,
+        neon_color=eff_neon_color,
+        neon_color_2=eff_neon_color_2,
     )
 
     # 2. Swap texture UPK (_T_SF.upk) if target requires texture package
@@ -524,33 +972,58 @@ def swap(
         if log_cb:
             log_cb(t("log_textures_detected", "🎨 Texture packages detected! Performing texture swap..."))
         
-        # If orig_tex_file doesn't exist, create an empty placeholder so it is backed up as placeholder and cleaned up on restore
+        # If orig_tex_file doesn't exist, create a temporary placeholder so backup records it for restore cleanup.
+        # Always remove the placeholder if the texture swap fails so we never leave a 25-byte file in CookedPCConsole!
+        created_placeholder = False
         if not orig_tex_file.exists():
             try:
                 with open(orig_tex_file, "wb") as f:
                     f.write(b"TEMP_RL_FORGE_PLACEHOLDER")
+                created_placeholder = True
             except Exception:
                 pass
 
-        _execute_single_upk_swap(
-            orig_name=orig_name,
-            target_name=target_name,
-            orig_package=f"{orig_package}_T",
-            target_package=f"{target_package}_T",
-            orig_aes=orig_aes,
-            target_aes=target_aes,
+        try:
+            _execute_single_upk_swap(
+                orig_name=orig_name,
+                target_name=target_name,
+                orig_package=f"{orig_package}_T",
+                target_package=f"{target_package}_T",
+                orig_aes=orig_aes,
+                target_aes=target_aes,
+                pkg_dir=pkg_dir,
+                log_cb=log_cb,
+                rgb_color=None,  # Texture package does not require coloring
+                rgb_color_flame=None,
+                rgb_intensity=1.0,
+                is_boost=False,
+                equipped_is_painted=equipped_is_painted,
+                is_body=False,
+                is_wheels=False,
+                is_decal=False,
+                slot="__texture__"
+            )
+        except Exception:
+            if created_placeholder:
+                orig_tex_file.unlink(missing_ok=True)
+                (backup_dir / f"{orig_package}_T_SF.upk").unlink(missing_ok=True)
+            raise
+
+    # Record recipe + applied SHA-256 so all swaps can be repaired after a game update
+    try:
+        record_active_swap(
             pkg_dir=pkg_dir,
-            log_cb=log_cb,
-            rgb_color=None,  # Texture package does not require coloring
-            rgb_color_flame=None,
-            rgb_intensity=1.0,
-            is_boost=is_boost,
-            equipped_is_painted=equipped_is_painted,
-            is_body=is_body,
-            is_wheels=is_wheels,
-            is_decal=is_decal,
-            slot=target_slot
+            orig=orig,
+            target=target,
+            rgb_color=rgb_color,
+            rgb_color_flame=rgb_color_flame,
+            rgb_intensity=rgb_intensity,
+            neon_preset=eff_neon_preset,
+            neon_color=eff_neon_color,
+            neon_color_2=eff_neon_color_2,
         )
+    except Exception:
+        pass
 
     if log_cb:
         log_cb(t("log_swap_completed", "[OK] Swap completed! {orig} now looks like {target}.").format(orig=orig_name, target=target_name))
@@ -584,6 +1057,12 @@ def encode_combo_code(swaps: list) -> str:
             entry["cf"] = s.get("hex_color_flame")
         if s.get("magnet") is not None:
             entry["m"] = 1 if s.get("magnet") else 0
+        if s.get("neon_preset") and s.get("neon_preset") != "off":
+            entry["np"] = s.get("neon_preset")
+            if s.get("neon_color"):
+                entry["nc"] = s.get("neon_color")
+            if s.get("neon_color_2"):
+                entry["nc2"] = s.get("neon_color_2")
         cleaned.append(entry)
     json_bytes = json.dumps(cleaned).encode("utf-8")
     compressed = zlib.compress(json_bytes)
@@ -616,7 +1095,10 @@ def decode_combo_code(code: str) -> list | None:
                 "hex_color": item.get("c"),
                 "intensity": item.get("i", 1.0),
                 "hex_color_flame": item.get("cf"),
-                "magnet": item.get("m", 1) == 1
+                "magnet": item.get("m", 1) == 1,
+                "neon_preset": item.get("np") or "off",
+                "neon_color": item.get("nc"),
+                "neon_color_2": item.get("nc2"),
             })
         return swaps
     except Exception:
@@ -803,7 +1285,11 @@ def audit_all_swaps(pkg_dir: str) -> list[dict]:
     for b in backups:
         upk_file = Path(pkg_dir) / b["file"]
         if upk_file.exists():
-            report = UE3PackageLoader.validate_file(upk_file)
+            report = UE3PackageLoader.validate_file(
+                upk_file,
+                orig_backup_path=b.get("backup_path"),
+                expected_package=b.get("name"),
+            )
             report["item_name"] = b["name"]
             report["friendly_name"] = prettify_filename(b["name"])
             results.append(report)

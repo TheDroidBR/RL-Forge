@@ -4,6 +4,50 @@ All notable changes to RL Forge will be documented in this file.
 
 ---
 
+## [2.2.0] - 2026-12-30
+
+### 🚀 Added
+
+- **Dynamic Vehicle Neon Underglow (`core/neon_injector.py`, `core/engines/body_engine.py`, `core/engines/base.py`, `core/swapper.py`, `api/server.py`, `core/i18n.py`, `electron/renderer/`):**
+  - Injects native, unlit additive `ParticleSystem` layers (`Car_FX.Materials.Glow_Mat`, `PSA_Rectangle`, `EPAL_Z`, single-sprite `BurstList`) onto each vehicle's `Underglow` socket via `FXActor_TA.Attachments`, illuminating arena grass, snow, walls, and the garage floor without bleeding onto the car sides.
+  - Added automatic per-car height calculation (`_auto_compute_z_offset`) using each vehicle's `SkeletalMeshSocket` (`Underglow`), front wheel bone Z position, and `WheelMeshRadius`, plus fallback attachment cloning with zeroed delays for cars without a `Spawned` attachment (e.g., Takumi `Body_Import`).
+  - Added 9 active Neon presets with live animated CSS preview bar and custom color pickers: **Cyber Combo** (Base + Boost + SuperSonic), **RGB Rainbow Loop**, **Boost Reactive** (custom primary/boost colors), **Solid Color**, **Pulse / Breathing**, **Dual Color Fade**, **Police Strobe**, **Fire & Ice**, and **Team Sync + Boost** (`Team0`/`Team1`). All layers detach automatically while airborne (`FXActorEvents.InAir`).
+  - Supports applying Neon onto the user's current car without changing the model, persists Neon settings inside `active_swaps.json` for **Repair Swaps**, and encodes/decodes optional Neon fields (`np`, `nc`, `nc2`) in shareable Combo codes.
+- **Post-Update "Repair Swaps" Button (`core/swapper.py`, `api/server.py`, `electron/renderer/`):**
+  - Persists active swap recipes and applied file SHA-256 hashes inside `_RL_Forge_Backups_<Platform>/active_swaps.json` (atomically updated on swap and cleaned up on restore).
+  - Automatically detects swaps overwritten by a Rocket League game update (`needs_repair`) and displays an amber badge plus counter on the new **Repair Swaps** button in the Backups tab.
+  - Added `POST /api/swaps/repair-all` to refresh backups with the newly updated official game files before re-applying all saved swaps (preserving custom RGB paint and running full 6-phase UE3 validation).
+- **Automatic `products.csv` Sync (`core/swapper.py`, `api/server.py`, `electron/renderer/app.js`):**
+  - Updated local and `%APPDATA%\RLForge\data\products.csv` to the latest Toga-Files database (**9,725 items**, +430 new / 141 updated).
+  - Implemented non-blocking background auto-update on app startup (`POST /api/products/auto-update`) using `ETag` (`If-None-Match` / HTTP 304), SHA-256 comparison, a 6-hour cooldown, UTF-8 + schema + minimum-row validation, and atomic `.tmp_csv` replacement.
+  - Added bundled CSV fallback in `load_products()` and detailed count/delta reporting for the manual **Update Items** button.
+- **Dedicated Isolated Swap Engines for All Remaining Cosmetic Slots (`core/engines/`):**
+  - Added `AntennaSwapEngine`, `TopperSwapEngine`, `PlayerBannerSwapEngine`, `TrailSwapEngine`, `EngineAudioSwapEngine`, `AvatarBorderSwapEngine`, and `PaintFinishSwapEngine`, all wired into `SwapEngineDispatcher`.
+  - Added slot-specific FName extractors in `core/upk.py` (materials, meshes, FX actors, audio profiles, SFX events, short banner names, and thumbnails) plus `extra_mappings` support in `patch_names`.
+  - Texture companion packages (`_T_SF.upk`) are now routed cleanly through `BaseSwapEngine` (`slot="__texture__"`) to keep root package mappings (`{pkg}_T`, `{pkg}_T_SF`) and `TThumbnail` aligned without slot-specific asset leakage.
+- **Shared-Container & Non-Swappable Slot Safety Guards (`core/swapper.py`):**
+  - Blocks slots with no standalone UPK packages (`Bot`, `Player Title`, `Logo`, `Crate`, `Blueprint`) and cross-package swaps on large shared multi-item packs (e.g. `MX_Anthems_*`, `*_premium_skins`, `explosion_esports*`) with clear error messages, while keeping small variant groups (e.g. `explosion_basic`, `wheel_soccerball`) working.
+
+### 🐛 Fixes
+
+- **Import-Safe FName Collision Resolution (`core/upk.py`):** When replacing items whose target UPK already imports the equipped item's name (e.g. `AvatarBorder_Default`, `Antenna_Standard`), `patch_upk_names` now redirects `Import` and `Export` FName references from `dup_idx` to `find_idx` before renaming the old slot, preventing broken `*_` imports and crashes.
+- **Stride-36 Chunk Table Shifting & `delta > 0` Fixes (`core/upk.py`, `core/engines/boost_engine.py`):** Added `detect_chunk_stride()` (validating `UPK_MAGIC` at chunk compressed offsets for both 24- and 36-byte entries). Fixed `patch_upk_names` leaving chunk `[2+]` unshifted on `LicenseeVersion >= 34` packages when `delta > 0`, and fixed `BoostSwapEngine.encrypt` to apply `delta` to uncompressed chunk slice bounds and `u_off`.
+- **Native Single-Chunk & Multi-Chunk Decrypt/Encrypt (`core/engines/base.py`):** Extended the lossless native zlib AES-256 pipeline to cover single-chunk SeekFree packages (`num_chunks >= 1`) as well as multi-chunk packages, with dual-key fallback (custom AES -> default RL key). Eliminates `RLUPKTool.exe` hangs and `UnicodeDecodeError` crashes on `_T_SF.upk` files. Added `encoding="utf-8", errors="replace"` to `RLUPKTool.exe` subprocess calls as fallback safety.
+- **Decal Package & Material Mapping (`core/engines/decal_engine.py`, `core/upk.py`):** `DecalSwapEngine` now always remaps `target_package -> orig_package` (fixing the 152 decals where `Package != Name`), and `get_decal_names_from_list` skips car `Body_*_MIC` materials in favor of decal-specific materials.
+- **Base Package Remapping & Texture Placeholder Cleanup (`core/engines/base.py`, `core/swapper.py`):** `BaseSwapEngine.patch_nametable` now always remaps `target_package -> orig_package` (and preserves `{base}_T` when `orig_name != orig_package`, e.g. `Explosion_Basic_Green` inside `explosion_basic_T_SF.upk`). Temporary `_T_SF.upk` placeholders are now cleaned up on failure so 25-byte stubs are never left in `CookedPCConsole`.
+- **Full Deep ULinkerLoad Validation in `UE3PackageLoader` (`core/ue3_loader.py`, `core/engines/base.py`, `core/swapper.py`):**
+  - Uses `detect_chunk_stride()`, verifies `UncompressedOffset` continuity across all chunks, and decompresses/size-checks *every* zlib sub-block (not just the first).
+  - Parses the **entire** `NameTable` (removed the 2,000-name cap), strips in-place null-padding correctly, and rejects duplicate `FName` entries (which corrupt UE3's `GNames` hash table).
+  - Validates `Import` (`ClassPackage`, `ClassName`, `ObjectName`, `OuterIndex`) and `Export` (`ObjectName`, `ClassIndex`, `SuperIndex`, `OuterIndex`, `ArchetypeIndex`, and `SerialOffset + SerialSize` strictly within the decompressed chunk range).
+  - Scans serialized `LinearColor` / `Vector` `StructProperty` payloads inside every Export for `NaN`/`Inf` values (catching UE3 additive-shader / octree crashes before launch).
+  - Added optional **Contract Check** comparing the modified package against its original backup (`orig_backup_path`) to verify expected package identity and `ProductAsset_*` class parity. Wired into both `BaseSwapEngine.validate()` and `audit_all_swaps()`.
+- **True-black Alpha Boost:** `patch_upk_colors` now also patches the `GlowColor` particle instance parameter (stored under the generic `Vector` / `Color` property names inside `ParticleSysParam`) and the `LensFlareColor` distribution fallback (previously left at white `1,1,1`). These untouched sources caused the grayish tint and lens-flare sparkles when painting the boost black.
+- **AES Partial Trailing-Block Corruption & `BoostSwapEngine` Unification (`core/engines/base.py`, `core/engines/boost_engine.py`, `core/ue3_loader.py`):** Fixed `BaseSwapEngine.decrypt`/`encrypt` and `UE3PackageLoader` to AES-256-ECB decrypt/encrypt only complete 16-byte header blocks (`(hdr_len // 16) * 16`) and preserve trailing plaintext bytes verbatim (matching Psyonix's UPK format, e.g., the final 8 zero bytes of `Boost_AlphaReward_SF.upk` before Chunk 0), eliminating header-tail corruption and Chunk 0 magic spillover. Removed duplicated legacy `decrypt`/`encrypt` logic from `BoostSwapEngine` so boosts share the unified single/multi-chunk lossless + dual-key AES pipeline, and ensured `target_package -> orig_package` remapping when package and item names differ.
+- **Duplicate Package `FGuid` Preservation & Boost `LookupTable` Min/Max Fix (`core/engines/base.py`, `core/upk.py`):** `BaseSwapEngine._preserve_original_guid()` now restores the original package's `FPackageFileSummary.Guid` from its backup so swapped packages never collide with the target package's `FGuid` inside UE3's linker/cache (e.g., `Boost_Standard_SF.upk` vs `Boost_AlphaReward_SF.upk` both sharing `e0d81863...` during the same session). Also fixed `patch_upk_colors()` to update both `min` and `max` entries of `RawDistributionVector.LookupTable` (previously leaving `min=0.125 > max=0.001` when painting black).
+- **Neon Underglow Particle Pool & Attachment Isolation (`core/neon_injector.py`):** Set `bIsCachedInPool = False` on injected `ParticleSystemComponent` exports and cleared `bExistingAttachment = False` on cloned `FXActor_TA.Attachments` entries. Previously, loading a Neon-swapped car first in a session could cause swapped Rocket Boosts (e.g., `Boost_Standard` → `Boost_AlphaReward`) to fall back to the default Standard flame particles.
+
+---
+
 ## [2.1.0] - 2026-09-16
 
 ### 🚀 Major Stability, Engine Overhaul & Zero-Crash Mega Audit

@@ -844,6 +844,31 @@ html, body {
 }
 .backup-card-name { flex: 1; font-size: 13px; color: var(--text); }
 .backup-card.disabled .backup-card-name { color: var(--muted); }
+.backup-card-info { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.backup-card-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.backup-badge-outdated {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #ffb74d;
+  background: rgba(255, 183, 77, 0.12);
+  border: 1px solid rgba(255, 183, 77, 0.35);
+  margin-right: 8px;
+  white-space: nowrap;
+}
+.btn-repair.has-outdated {
+  color: #ffb74d;
+  border-color: rgba(255, 183, 77, 0.55);
+  background: rgba(255, 183, 77, 0.12);
+}
+.btn-repair.has-outdated:hover:not(:disabled) {
+  background: rgba(255, 183, 77, 0.22);
+  border-color: #ffb74d;
+}
 
 /* ── Buttons ─────────────────────────────────────────────────── */
 .btn-primary {
@@ -1524,5 +1549,94 @@ html, body {
 
 .console-line.muted {
   color: #6e7681;
+}
+
+/* ── Neon Underglow Controls ─────────────────────────────────── */
+.neon-section {
+  border-color: rgba(0, 212, 255, 0.28);
+  box-shadow: 0 0 18px rgba(0, 212, 255, 0.05) inset;
+}
+
+.neon-select {
+  width: 100%;
+  flex: none;
+  font-size: 11.5px;
+}
+
+.neon-color-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.neon-preview-bar {
+  height: 10px;
+  width: 100%;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  --neon-c1: #00f0ff;
+  --neon-c2: #ff00d4;
+  background: var(--neon-c1);
+  box-shadow: 0 0 12px var(--neon-c1);
+}
+
+.neon-preview-bar.mode-solid {
+  background: var(--neon-c1);
+  box-shadow: 0 0 12px var(--neon-c1);
+}
+
+.neon-preview-bar.mode-pulse {
+  background: var(--neon-c1);
+  animation: neon-pulse-anim 2.2s ease-in-out infinite;
+}
+
+.neon-preview-bar.mode-dual_fade,
+.neon-preview-bar.mode-boost_reactive {
+  background: linear-gradient(90deg, var(--neon-c1), var(--neon-c2), var(--neon-c1));
+  background-size: 200% 100%;
+  animation: neon-rainbow-flow 3.2s linear infinite;
+}
+
+.neon-preview-bar.mode-rainbow {
+  background: linear-gradient(90deg, #ff0040, #ff8800, #ffee00, #00ff66, #00d4ff, #6600ff, #ff00c8, #ff0040);
+  background-size: 200% 100%;
+  animation: neon-rainbow-flow 2.8s linear infinite;
+}
+
+.neon-preview-bar.mode-cyber_combo {
+  background: linear-gradient(90deg, #00f0ff, #3b5bff, #9922ff, #ff00b8, #ff6a00, #00f0ff);
+  background-size: 200% 100%;
+  animation: neon-rainbow-flow 2.6s linear infinite;
+}
+
+.neon-preview-bar.mode-police {
+  animation: neon-police-anim 0.9s steps(1, end) infinite;
+}
+
+.neon-preview-bar.mode-fire_ice {
+  background: linear-gradient(90deg, #00eaff, #a8f5ff, #ff3300, #ffaa00, #00eaff);
+  background-size: 200% 100%;
+  animation: neon-rainbow-flow 2.8s linear infinite;
+}
+
+.neon-preview-bar.mode-team_sync {
+  background: linear-gradient(90deg, #0088ff, #00f0ff, #ff6600, #ffcc00, #0088ff);
+  background-size: 200% 100%;
+  animation: neon-rainbow-flow 3.0s linear infinite;
+}
+
+@keyframes neon-rainbow-flow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+@keyframes neon-pulse-anim {
+  0%, 100% { opacity: 0.32; box-shadow: 0 0 4px var(--neon-c1); }
+  50% { opacity: 1; box-shadow: 0 0 14px var(--neon-c1); }
+}
+
+@keyframes neon-police-anim {
+  0%, 49% { background: #ff1744; box-shadow: 0 0 14px #ff1744; }
+  50%, 100% { background: #1e88ff; box-shadow: 0 0 14px #1e88ff; }
 }
 

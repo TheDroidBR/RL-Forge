@@ -94,7 +94,7 @@ def _run_tool(args: list[str]) -> None:
     if not _TOOL_EXE.exists():
         raise FileNotFoundError(f"RLUPKTool.exe nao encontrado em: {_TOOL_EXE}")
     cmd = [str(_TOOL_EXE)] + args
-    result = subprocess.run(cmd, capture_output=True, text=True, **_SUBPROCESS_KWARGS)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **_SUBPROCESS_KWARGS)
     if result.returncode != 0:
         raise RuntimeError(f"RLUPKTool falhou (code {result.returncode}): {result.stderr.strip()}")
 
@@ -308,13 +308,13 @@ def decrypt_upk(src_path: str, aes_str: str | None, out_path: str) -> None:
 
         # 1. First attempt: use custom key if provided, else default tool behavior
         cmd = [str(_TOOL_EXE)] + key_args + [str(work)]
-        result = subprocess.run(cmd, capture_output=True, text=True, **_SUBPROCESS_KWARGS)
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **_SUBPROCESS_KWARGS)
         decrypted = tmp_dir / (work.stem + "_decrypted.upk")
 
         # 2. Resilient Fallback: if custom key failed, attempt with default key (no -k)
         if (not decrypted.exists() or decrypted.stat().st_size < 256) and key_args:
             fallback_cmd = [str(_TOOL_EXE), str(work)]
-            result = subprocess.run(fallback_cmd, capture_output=True, text=True, **_SUBPROCESS_KWARGS)
+            result = subprocess.run(fallback_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **_SUBPROCESS_KWARGS)
             decrypted = tmp_dir / (work.stem + "_decrypted.upk")
 
         if not decrypted.exists() or decrypted.stat().st_size < 256:
@@ -345,12 +345,12 @@ def encrypt_upk(src_path: str, aes_str: str | None, out_path: str) -> None:
         shutil.copy2(src, work)
 
         cmd = [str(_TOOL_EXE)] + key_args + [str(work)]
-        result = subprocess.run(cmd, capture_output=True, text=True, **_SUBPROCESS_KWARGS)
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **_SUBPROCESS_KWARGS)
         candidates = list(tmp_dir.glob("*_reencrypted.upk"))
 
         if (not candidates or candidates[0].stat().st_size < 256) and key_args:
             fallback_cmd = [str(_TOOL_EXE), str(work)]
-            result = subprocess.run(fallback_cmd, capture_output=True, text=True, **_SUBPROCESS_KWARGS)
+            result = subprocess.run(fallback_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **_SUBPROCESS_KWARGS)
             candidates = list(tmp_dir.glob("*_reencrypted.upk"))
 
         if not candidates or candidates[0].stat().st_size < 256:
@@ -615,11 +615,71 @@ def _detect_flags_size(data: bytes, hdr: dict) -> int:
 # Name table patching (pure Python)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def detect_chunk_stride(
+    chunk_hdr: bytes | bytearray,
+    rel_dep: int,
+    num_chunks: int,
+    raw_file: bytes | bytearray | None = None,
+    licensee_version: int = 32,
+) -> int:
+    """
+    Reliably detect FCompressedChunkInfo stride (24, 36, or 16 bytes) for Rocket League UPKs.
+    Prefers exact verification of UPK_MAGIC at compressed offsets when raw_file is provided.
+    """
+    if licensee_version < 22:
+        return 16
+
+    if num_chunks <= 0 or rel_dep < 0 or rel_dep + 4 + 24 > len(chunk_hdr):
+        return 36 if licensee_version >= 34 else 24
+
+    if num_chunks == 1:
+        if licensee_version >= 34 and rel_dep + 4 + 36 <= len(chunk_hdr):
+            if chunk_hdr[rel_dep + 4 + 24 : rel_dep + 4 + 36] == b"\x00" * 12:
+                return 36
+        return 24
+
+    if raw_file is not None:
+        file_len = len(raw_file)
+        for st in (36, 24):
+            valid = True
+            checked = 0
+            for i in range(min(num_chunks, 4)):
+                ep = rel_dep + 4 + i * st
+                if ep + 24 > len(chunk_hdr):
+                    valid = False
+                    break
+                _, _, c_off, c_sz = struct.unpack_from("<QiQi", chunk_hdr, ep)
+                if c_off < 0 or c_sz <= 0 or c_off + c_sz > file_len or c_off + 4 > file_len:
+                    valid = False
+                    break
+                if struct.unpack_from("<I", raw_file, c_off)[0] != UPK_MAGIC:
+                    valid = False
+                    break
+                checked += 1
+            if valid and checked >= 2:
+                return st
+
+    if rel_dep + 4 + 36 + 24 <= len(chunk_hdr):
+        u0, us0, _, _ = struct.unpack_from("<QiQi", chunk_hdr, rel_dep + 4)
+        u1_36 = struct.unpack_from("<Q", chunk_hdr, rel_dep + 4 + 36)[0]
+        u1_24 = struct.unpack_from("<Q", chunk_hdr, rel_dep + 4 + 24)[0]
+        if u1_36 == (u0 + us0) and u1_24 != (u0 + us0):
+            return 36
+        if u1_24 == (u0 + us0) and u1_36 != (u0 + us0):
+            return 24
+        if u1_36 > 0 and u1_24 == 0:
+            return 36
+
+    return 36 if licensee_version >= 34 else 24
+
+
 def patch_upk_names(data: bytes, find: str, replace: str) -> bytes:
     """
     Patch a single name entry and update all affected header offsets,
     export table serial offsets, and chunk table uncompressed offsets
     in exact synchronization to prevent UE3 memory alignment crashes.
+    Also protects Import/Export FName references when `replace` already exists
+    in the name table (e.g. AvatarBorder_Default, Antenna_Standard).
     """
     ba = bytearray(data)
 
@@ -633,9 +693,11 @@ def patch_upk_names(data: bytes, find: str, replace: str) -> bytes:
     entry_start = None
     old_entry_end = None
     found = False
+    find_idx = None
     existing_duplicate_name = None
+    dup_idx = None
 
-    for _ in range(hdr["name_count"]):
+    for i in range(hdr["name_count"]):
         cur_start = cursor
         name_str, after_s = _parse_fstring(ba, cursor)
         cur_end = after_s + flags_size
@@ -643,17 +705,50 @@ def patch_upk_names(data: bytes, find: str, replace: str) -> bytes:
         if name_lower == find.lower() and not found:
             entry_start = cur_start
             old_entry_end = cur_end
+            find_idx = i
             found = True
-        elif name_lower == replace.lower():
+        elif name_lower == replace.lower() and existing_duplicate_name is None:
             existing_duplicate_name = name_str
+            dup_idx = i
         cursor = cur_end
 
     if not found:
         return data
 
-    # If the replacement name already exists at another index in this name table,
-    # rename it first using a collision-free candidate of THE SAME LENGTH to preserve delta = 0 (in-place null-padding)
-    if existing_duplicate_name and existing_duplicate_name.lower() != find.lower():
+    # Redirect Import/Export FName references from dup_idx -> find_idx BEFORE renaming dup_idx
+    # to a same-length collision-free placeholder, so Imports like Product_TA'AvatarBorder_Default'
+    # or Package'Antenna_Standard' keep resolving to the exact original FName string.
+    if existing_duplicate_name and existing_duplicate_name.lower() != find.lower() and dup_idx is not None and find_idx is not None:
+        imp_cnt = _read_i32(ba, hdr["import_offset_off"] - 4)
+        imp_off = hdr["import_offset"]
+        for ii in range(imp_cnt):
+            p = imp_off + ii * 28
+            if p + 28 > len(ba):
+                break
+            cp, cpn, cn, cnn, outer, obj, objn = struct.unpack_from("<iiiiiii", ba, p)
+            changed = False
+            if cp == dup_idx:
+                cp = find_idx
+                changed = True
+            if cn == dup_idx:
+                cn = find_idx
+                changed = True
+            if obj == dup_idx:
+                obj = find_idx
+                changed = True
+            if changed:
+                struct.pack_into("<iiiiiii", ba, p, cp, cpn, cn, cnn, outer, obj, objn)
+
+        exp_cnt = _read_i32(ba, hdr["export_offset_off"] - 4)
+        exp_off = hdr["export_offset"]
+        for ei in range(exp_cnt):
+            p = exp_off + ei * 72
+            if p + 20 > len(ba):
+                break
+            obj = _read_i32(ba, p + 12)
+            if obj == dup_idx:
+                _write_i32(ba, p + 12, find_idx)
+
         prefix = existing_duplicate_name[:-1] if len(existing_duplicate_name) > 1 else "X"
         candidate = f"{prefix}_"
         counter = 0
@@ -757,17 +852,19 @@ def patch_upk_names(data: bytes, find: str, replace: str) -> bytes:
         if serial_offset >= old_entry_end:
             _write_i32(ba, off + 36, serial_offset + delta)
 
-    # Shift Chunk Info Table UncompressedOffsets AND CompressedOffsets
+    # Shift Chunk Info Table UncompressedOffsets AND CompressedOffsets using actual stride (36, 24, or 16)
     if chunk_info_abs + 4 <= len(ba):
         chunk_count = _read_i32(ba, chunk_info_abs)
         if 0 < chunk_count < 50000:
             licensee_version = _read_u16(ba, 6)
-            chunk_entry_size = 24 if licensee_version >= 22 else 16
+            chunk_entry_size = detect_chunk_stride(
+                ba, chunk_info_abs, chunk_count, raw_file=None, licensee_version=licensee_version
+            )
             pos = chunk_info_abs + 4
             for _ in range(chunk_count):
                 if pos + chunk_entry_size > len(ba):
                     break
-                if licensee_version >= 22:
+                if chunk_entry_size >= 24:
                     u_off = struct.unpack_from("<q", ba, pos)[0]
                     if u_off >= old_entry_end:
                         struct.pack_into("<q", ba, pos, u_off + delta)
@@ -841,9 +938,27 @@ def patch_upk_colors(
         "rimrgb", "trimpaintable", "inner_color", "outer_color", "corecolor",
         "accentcolor", "hubcolor", "spokecolor", "wheelcolor", "glowcolor",
         "vfxcolor", "metalcolor", "overlaycolor", "underglowcolor", "tire_color", "rim_color",
-        "coloroverlife"
+        "coloroverlife", "lensflarecolor"
     }
     color_indices = {name_map[n] for n in hard_color_names if n in name_map}
+
+    col_idx = name_map.get("color")
+    name_prop_idx = name_map.get("name")
+    name_type_idx = name_map.get("nameproperty")
+    name_tag_pat = (
+        struct.pack("<iiii", name_prop_idx, 0, name_type_idx, 0)
+        if name_prop_idx is not None and name_type_idx is not None else None
+    )
+
+    def _owner_param_name(at: int) -> str | None:
+        """Return the color-like ParticleSysParam.Name owning the struct tag at `at`, if any."""
+        if name_tag_pat is None:
+            return None
+        tag_pos = ba.rfind(name_tag_pat, max(0, at - 320), at)
+        if tag_pos == -1 or struct.unpack_from("<i", ba, tag_pos + 16)[0] != 8:
+            return None
+        v_idx, v_num = struct.unpack_from("<ii", ba, tag_pos + 24)
+        return names[v_idx] if v_num == 0 and v_idx in color_indices else None
 
     sp_search = struct.pack("<II", sp_idx, 0)
     pos = 0
@@ -861,9 +976,15 @@ def patch_upk_colors(
             st_num = struct.unpack_from("<i", ba, pos + 20)[0]
             
             # Enforce strict UE3 Property Tag structure
-            if name_num == 0 and st_num == 0 and arr_idx == 0 and size in (12, 16) and st_idx in (lc_idx, vec_idx):
+            is_particle_fcolor = size == 4 and col_idx is not None and name_idx == col_idx and st_idx == col_idx
+            if name_num == 0 and st_num == 0 and arr_idx == 0 and (
+                (size in (12, 16) and st_idx in (lc_idx, vec_idx)) or is_particle_fcolor
+            ):
                 matched_name = None
-                if name_idx in color_indices:
+                if is_particle_fcolor:
+                    # ParticleSysParam.Color (BGRA bytes) - only when the param Name is color-like
+                    matched_name = _owner_param_name(pos)
+                elif name_idx in color_indices:
                     matched_name = names[name_idx]
                 elif name_idx == pv_idx or names[name_idx].lower() == "constant":
                     # Look back up to 160 bytes for preceding ParameterName (reverse order for closest match)
@@ -873,11 +994,17 @@ def patch_upk_colors(
                         if v_num == 0 and v_idx in color_indices:
                             matched_name = names[v_idx]
                             break
+                elif size == 12 and name_idx == vec_idx:
+                    # ParticleSysParam.Vector: generic property name, color identity lives in sibling Name
+                    matched_name = _owner_param_name(pos)
                 
                 if matched_name:
                     matched_lower = matched_name.lower()
                     # Flame / combustion / glow parameters
-                    is_flame = matched_lower in ("inner_color", "outer_color", "carboostglowcolor", "boostglowcolor", "sourcecolor")
+                    is_flame = matched_lower in (
+                        "inner_color", "outer_color", "carboostglowcolor", "boostglowcolor", "sourcecolor",
+                        "glowcolor", "lensflarecolor",
+                    )
                     cr, cg, cb = (rf, gf, bf) if (is_flame and rf is not None) else (r, g, b)
                     
                     if cr is not None and cg is not None and cb is not None:
@@ -887,7 +1014,10 @@ def patch_upk_colors(
                         if cr <= 0.02 and cg <= 0.02 and cb <= 0.02:
                             cr, cg, cb = 0.001, 0.001, 0.001
                             
-                        if size == 16:  # LinearColor (R, G, B, A)
+                        if is_particle_fcolor:  # FColor bytes are B, G, R, A
+                            q = [min(255, max(0, round(c * 255))) for c in (cb, cg, cr)]
+                            ba[pos + 24:pos + 27] = bytes(q)
+                        elif size == 16:  # LinearColor (R, G, B, A)
                             orig_a = struct.unpack_from("<f", ba, pos + 36)[0]
                             # Preserve original HDR alpha/intensity multiplier if not explicitly overriding
                             target_a = af if (is_flame and af is not None) else a
@@ -904,7 +1034,10 @@ def patch_upk_colors(
                 
                 if matched_name and lt_idx is not None and arr_idx_name is not None:
                     matched_lower = matched_name.lower()
-                    is_flame = matched_lower in ("inner_color", "outer_color", "carboostglowcolor", "boostglowcolor", "sourcecolor")
+                    is_flame = matched_lower in (
+                        "inner_color", "outer_color", "carboostglowcolor", "boostglowcolor", "sourcecolor",
+                        "glowcolor", "lensflarecolor",
+                    )
                     cr, cg, cb = (rf, gf, bf) if (is_flame and rf is not None) else (r, g, b)
                     
                     if cr is not None and cg is not None and cb is not None:
@@ -929,12 +1062,18 @@ def patch_upk_colors(
                                     if mag > max_int:
                                         max_int = mag
                                 
+                                min_new = float("inf")
+                                max_new = float("-inf")
                                 for vi in range(num_vecs):
                                     ox, oy, oz = struct.unpack_from("<fff", ba, lt_data_start + 12 + vi * 12)
                                     ratio = max(ox, oy, oz) / max_int
-                                    struct.pack_into("<fff", ba, lt_data_start + 12 + vi * 12, cr * ratio, cg * ratio, cb * ratio)
-                                
-                                struct.pack_into("<f", ba, lt_data_start + 8, max(cr, cg, cb))
+                                    nr, ng, nb = cr * ratio, cg * ratio, cb * ratio
+                                    struct.pack_into("<fff", ba, lt_data_start + 12 + vi * 12, nr, ng, nb)
+                                    min_new = min(min_new, nr, ng, nb)
+                                    max_new = max(max_new, nr, ng, nb)
+
+                                if num_vecs > 0:
+                                    struct.pack_into("<ff", ba, lt_data_start + 4, min_new, max_new)
         pos += 1
         
     return bytes(ba)
@@ -1151,19 +1290,140 @@ def get_decal_names_from_list(names: list[str]) -> tuple[str | None, str | None]
     ignored_keywords = {
         'materialfunction', 'materialexpression', 'materialinstance', 'materialparams',
         'vehicle_parent', 'psy_material', 'masterchassis', 'colormaterial',
-        'scalarmaterial', 'vectormaterial', 'body_paintable', 'body_all'
+        'scalarmaterial', 'vectormaterial', 'body_paintable', 'body_all',
+        'chassis_mic', 'default_mic', 'skin_paintable',
     }
+    mat_candidates = []
     for n in names:
         nl = n.lower()
-        if ('mic' in nl or 'mat' in nl) and not decal_mat:
-            if not any(g in nl for g in ignored_keywords):
-                if nl.startswith('mic_') or nl.endswith('_mic') or nl.endswith('_mat'):
-                    decal_mat = n
+        if ('mic' in nl or 'mat' in nl) and not any(g in nl for g in ignored_keywords):
+            if nl.startswith('mic_') or nl.endswith('_mic') or nl.endswith('_mat'):
+                mat_candidates.append(n)
+    # Prefer decal-specific materials over generic car Body_*_MIC materials (e.g. Body_Backfire_MIC)
+    decal_specific = [n for n in mat_candidates if not n.lower().startswith('body_')]
+    if decal_specific:
+        decal_mat = decal_specific[0]
+    elif mat_candidates:
+        decal_mat = mat_candidates[0]
+
+    for n in names:
+        nl = n.lower()
         if 'thumb' in nl and not decal_thumb:
             if nl.startswith('thumb_skin_') or nl.startswith('thumb_'):
-                if not any(g in nl for g in ['skins_thumbnails', 'thumbnailkeylight']):
+                if not any(g in nl for g in ['skins_thumbnails', 'thumbnailkeylight', 'thumbnailrenderer']):
                     decal_thumb = n
     return decal_mat, decal_thumb
+
+
+def get_antenna_names_from_list(names: list[str]) -> tuple[str | None, str | None, str | None]:
+    """Extract antenna-specific (material, mesh, thumbnail) avoiding shared Antenna_* base names."""
+    ignored_mat = {
+        'antenna_mat', 'basic_mat', 'basic_v2_mat', 'detail_matte',
+        'materialfunction', 'materialexpression', 'materialinstance',
+    }
+    ignored_mesh = {'antenna_sk', 'antenna_root', 'antenna_standard', 'side_bpw_left_sm', 'side_bpw_right_sm'}
+    mat = mesh = thumb = None
+    for n in names:
+        nl = n.lower()
+        if not mat and (nl.startswith('at_') or nl.startswith('antenna_')) and (nl.endswith('_mic') or nl.endswith('_mat')):
+            if nl not in ignored_mat and 'parent' not in nl:
+                mat = n
+        elif not mesh and (nl.startswith('at_') or nl.startswith('antenna_')) and (nl.endswith('_sm') or nl.endswith('_sk')):
+            if nl not in ignored_mesh:
+                mesh = n
+        elif not thumb and (nl.endswith('_thumbnail') or nl.startswith('thumb_antenna_')):
+            if 'renderer' not in nl and 'keylight' not in nl and 'thumbnails' not in nl:
+                thumb = n
+    return mat, mesh, thumb
+
+
+def get_topper_names_from_list(names: list[str]) -> tuple[str | None, str | None, str | None]:
+    """Extract topper-specific (material, mesh, thumbnail) avoiding shared base/antenna/wheel names."""
+    ignored_mat = {
+        'basic_mat', 'basic_v2_mat', 'detail_matte', 'side_bpw_mat',
+        'attachment_parent_materials', 'materialfunction', 'materialexpression',
+    }
+    ignored_mesh = {'side_bpw_left_sm', 'side_bpw_right_sm', 'antenna_sk', 'antenna_root'}
+    mat = mesh = thumb = None
+    for n in names:
+        nl = n.lower()
+        if not mat and (nl.startswith('hat_') or nl.startswith('mic_hat_')) and (nl.endswith('_mic') or nl.endswith('_mat')):
+            if nl not in ignored_mat and 'parent' not in nl:
+                mat = n
+        elif not mesh and (nl.endswith('_sm') or nl.endswith('_sk')) and nl not in ignored_mesh:
+            if not nl.startswith(('antenna_', 'side_bpw_')):
+                mesh = n
+        elif not thumb and (nl.endswith('_thumbnail') or nl.startswith('thumb_hat_') or nl.startswith('thumb_topper_')):
+            if 'renderer' not in nl and 'keylight' not in nl and 'thumbnails' not in nl:
+                thumb = n
+    return mat, mesh, thumb
+
+
+def get_banner_names_from_list(names: list[str]) -> tuple[str | None, str | None]:
+    """Extract player banner (short_banner_name, thumbnail) e.g. ('Banner_Avocado', 'Thumb_Banner_Avocado')."""
+    short_name = thumb = None
+    ignored = {'banner', 'playerbanner', 'playerbanner_rlshield', 'productasset_playerbanner_ta'}
+    for n in names:
+        nl = n.lower()
+        if not short_name and nl.startswith('banner_') and nl not in ignored:
+            short_name = n
+        elif not thumb and (nl.startswith('thumb_banner_') or (nl.endswith('_thumbnail') and 'banner' in nl)):
+            if 'renderer' not in nl and 'keylight' not in nl:
+                thumb = n
+    return short_name, thumb
+
+
+def get_trail_names_from_list(names: list[str]) -> tuple[str | None, str | None, str | None]:
+    """Extract supersonic trail (fx_actor, material, thumbnail)."""
+    ignored_mat = {'lightningglow_mat', 'busedwithbeamtrails', 'basic_mat', 'materialfunction'}
+    fx_actor = mat = thumb = None
+    for n in names:
+        nl = n.lower()
+        if not fx_actor and nl.endswith('_fxactor'):
+            fx_actor = n
+        elif not mat and ('trail' in nl) and (nl.endswith('_mat') or nl.endswith('_mic')) and nl not in ignored_mat:
+            mat = n
+        elif not thumb and (nl.endswith('_thumbnail') or nl.endswith('_supertrail_icon')):
+            if 'renderer' not in nl and 'keylight' not in nl:
+                thumb = n
+    return fx_actor, mat, thumb
+
+
+def get_engine_audio_names_from_list(names: list[str]) -> tuple[str | None, str | None, str | None]:
+    """Extract engine audio (profile, sfx_motor, car_engine)."""
+    profile = sfx = car_eng = None
+    ignored = {'engineaudioprofile_ta', 'engineaudioprofilerev_ta', 'engineaudio_thumbnail'}
+    for n in names:
+        nl = n.lower()
+        if not profile and (nl.endswith('_profile') or nl.endswith('_audioprofile')) and nl not in ignored:
+            profile = n
+        elif not sfx and nl.startswith('sfx_motor_'):
+            sfx = n
+        elif not car_eng and nl.startswith('car_') and nl.endswith('_engine'):
+            car_eng = n
+    return profile, sfx, car_eng
+
+
+def get_avatar_border_names_from_list(names: list[str]) -> str | None:
+    """Extract avatar border thumbnail name (e.g. 'Thumb_Border_CherryBlossomTree')."""
+    for n in names:
+        nl = n.lower()
+        if nl.startswith('thumb_border_') or (nl.endswith('_thumbnail') and 'border' in nl):
+            if 'renderer' not in nl and 'keylight' not in nl:
+                return n
+    return None
+
+
+def get_paint_finish_names_from_list(names: list[str]) -> tuple[str | None, str | None]:
+    """Extract paint finish (thumbnail, textures_pkg)."""
+    thumb = tex = None
+    for n in names:
+        nl = n.lower()
+        if not thumb and nl.startswith('paintfinish_') and nl.endswith('_thumbnail'):
+            thumb = n
+        elif not tex and nl.startswith('paintfinish_') and nl.endswith('_textures'):
+            tex = n
+    return thumb, tex
 
 
 def detect_names_from_file(file_path: Path, aes: str | None) -> tuple[str | None, str | None]:
@@ -1224,7 +1484,8 @@ def patch_names(
     target_decal_thumb: str | None = None,
     equipped_decal_mat: str | None = None,
     equipped_decal_thumb: str | None = None,
-    equipped_names: list[str] | None = None
+    equipped_names: list[str] | None = None,
+    extra_mappings: list[tuple[str, str]] | None = None,
 ) -> bytes:
     """
     Comprehensively patch all possible package and resource bind variants in the name table.
@@ -1335,6 +1596,14 @@ def patch_names(
     if target_decal_thumb and equipped_decal_thumb:
         seen.add((target_decal_thumb, equipped_decal_thumb))
         unique_variants.append((target_decal_thumb, equipped_decal_thumb))
+
+    # Add caller-supplied slot-specific mappings (Antenna, Topper, Banner, Trail, EngineAudio, Border, PaintFinish)
+    if extra_mappings:
+        for ef, er in extra_mappings:
+            if ef and er and ef != er and (ef, er) not in seen:
+                seen.add((ef, er))
+                exclude_find_names.add(ef.lower())
+                unique_variants.append((ef, er))
         
     for f, r in variants:
         if f == r or (f, r) in seen:

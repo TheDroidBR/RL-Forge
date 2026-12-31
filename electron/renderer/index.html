@@ -22,7 +22,7 @@
   <div id="titlebar-logo">
     <span class="logo-rocket">🚀</span>
     <span class="logo-text">RL <strong>Forge</strong></span>
-    <span id="app-version" class="version-badge">v2.1.0</span>
+    <span id="app-version" class="version-badge">v2.2.0</span>
   </div>
 
   <!-- Platform toggle -->
@@ -213,6 +213,50 @@
             </div>
           </div>
 
+          <!-- Body Neon Underglow Section -->
+          <div class="center-section neon-section" id="body-neon-section" style="display:none;">
+            <div class="section-label" data-i18n="neon_section_title">✨ NEON UNDERGLOW</div>
+
+            <select class="slot-select neon-select" id="neon-preset-select">
+              <option value="off" data-i18n="neon_preset_off">Desativado</option>
+              <option value="cyber_combo" data-i18n="neon_preset_cyber_combo">⚡ Combo Cyber (Base + Boost + SS)</option>
+              <option value="rainbow" data-i18n="neon_preset_rainbow">🌈 Arco-Íris RGB (Loop)</option>
+              <option value="boost_reactive" data-i18n="neon_preset_boost_reactive">🚀 Reativo ao Boost (Custom)</option>
+              <option value="solid" data-i18n="neon_preset_solid">💡 Cor Sólida</option>
+              <option value="pulse" data-i18n="neon_preset_pulse">🌊 Pulsante (Respiração)</option>
+              <option value="dual_fade" data-i18n="neon_preset_dual_fade">🔄 Gradiente 2 Cores</option>
+              <option value="police" data-i18n="neon_preset_police">🚨 Sirene Polícia (Vermelho/Azul)</option>
+              <option value="fire_ice" data-i18n="neon_preset_fire_ice">🔥❄️ Fogo & Gelo</option>
+              <option value="team_sync" data-i18n="neon_preset_team_sync">🔵🟠 Cor do Time + Boost</option>
+            </select>
+
+            <div id="neon-preview-bar" class="neon-preview-bar" style="display:none;"></div>
+
+            <div id="neon-color1-wrapper" class="neon-color-block" style="display:none;">
+              <div class="color-preview-row">
+                <div id="neon-color1-swatch" class="color-swatch" style="background:#00f0ff;"></div>
+                <div class="color-info">
+                  <span id="neon-color1-label" class="color-name" data-i18n="neon_color1_label">Cor Principal</span>
+                  <span id="neon-color1-hex" class="color-hex">#00f0ff</span>
+                </div>
+              </div>
+              <input type="color" id="native-neon-color1-picker" value="#00f0ff" style="display:none;" />
+              <button class="btn-center btn-select-color" id="btn-select-neon-color1" data-i18n="btn_select_color">Selecionar Cor</button>
+            </div>
+
+            <div id="neon-color2-wrapper" class="neon-color-block" style="display:none;">
+              <div class="color-preview-row">
+                <div id="neon-color2-swatch" class="color-swatch" style="background:#ff00d4;"></div>
+                <div class="color-info">
+                  <span id="neon-color2-label" class="color-name" data-i18n="neon_color2_label">Cor Secundária</span>
+                  <span id="neon-color2-hex" class="color-hex">#ff00d4</span>
+                </div>
+              </div>
+              <input type="color" id="native-neon-color2-picker" value="#ff00d4" style="display:none;" />
+              <button class="btn-center btn-select-color" id="btn-select-neon-color2" data-i18n="btn_select_color">Selecionar Cor</button>
+            </div>
+          </div>
+
           <!-- Recent Colors -->
           <div class="center-section" id="recent-colors-section">
             <div class="section-label" data-i18n="recent_colors_title">CORES RECENTES</div>
@@ -295,6 +339,7 @@
         <h2 class="panel-title" data-i18n="backups_header_title">💾 Backups Ativos</h2>
         <div class="header-actions">
           <button class="btn-outline" id="btn-refresh-backups" data-i18n="btn_refresh">🔄 Atualizar</button>
+          <button class="btn-outline btn-repair" id="btn-repair-swaps" data-i18n="btn_repair_swaps">🔧 Reparar Swaps</button>
           <button class="btn-danger" id="btn-restore-all" data-i18n="btn_restore_all_title">↺ Restaurar Tudo</button>
         </div>
       </div>
@@ -379,7 +424,7 @@
       <div class="credits-logo">
         <span class="credits-rocket">🚀</span>
         <h1 class="credits-title">RL <strong>Forge</strong></h1>
-        <p class="credits-version" id="credits-version">v2.1.0 — GNU GPL v3.0</p>
+        <p class="credits-version" id="credits-version">v2.2.0 — GNU GPL v3.0</p>
       </div>
       <div class="credits-body" id="credits-body">
         <p>Desenvolvido por <strong>TheDroid</strong> com amor para a comunidade.</p>

@@ -19,7 +19,7 @@ from core.swapper import (
     filter_products, get_slots, swap, restore_item, restore_all, list_backups,
     get_color_variants, get_item_color, RL_PAINT_COLORS,
     prettify_filename, autodetect_rl_path, encode_combo_code, decode_combo_code,
-    get_base_label, audit_all_swaps, validate_upk_file
+    get_base_label, audit_all_swaps, validate_upk_file, repair_all_swaps
 )
 from core.utils import get_data_dir, is_game_running
 from core.i18n import TRANSLATIONS, set_language, t
@@ -105,10 +105,19 @@ def get_products():
 @app.route("/api/products/fetch", methods=["POST"])
 def fetch_products():
     try:
-        fetch_products_csv()
-        return jsonify({"ok": True})
+        result = fetch_products_csv(force=True)
+        return jsonify({"ok": True, **result})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/products/auto-update", methods=["POST"])
+def auto_update_products():
+    try:
+        result = fetch_products_csv(force=False)
+        return jsonify({"ok": True, **result})
+    except Exception as e:
+        return jsonify({"ok": False, "updated": False, "error": str(e)}), 200
 
 
 @app.route("/api/slots", methods=["GET"])
@@ -155,6 +164,9 @@ def do_swap():
     hex_color       = data.get("hex_color")        # "#RRGGBB" or null
     hex_color_flame = data.get("hex_color_flame")  # "#RRGGBB" or null
     rgb_intensity   = float(data.get("rgb_intensity", 1.0))
+    neon_preset     = data.get("neon_preset")
+    neon_color      = data.get("neon_color")
+    neon_color_2    = data.get("neon_color_2")
 
     products = load_products()
     orig   = next((p for p in products if p["Name"] == orig_name), None)
@@ -214,7 +226,10 @@ def do_swap():
              log_cb=logs.append,
              rgb_color=rgb_color,
              rgb_color_flame=rgb_color_flame,
-             rgb_intensity=rgb_intensity)
+             rgb_intensity=rgb_intensity,
+             neon_preset=neon_preset,
+             neon_color=neon_color,
+             neon_color_2=neon_color_2)
         return jsonify({
             "ok": True,
             "logs": logs,
@@ -267,6 +282,33 @@ def do_restore_all():
         return jsonify({"ok": False, "error": str(e), "logs": logs}), 500
 
 
+@app.route("/api/swaps/repair-all", methods=["POST"])
+def do_repair_all():
+    if is_game_running():
+        return jsonify({
+            "ok": False,
+            "error_type": "game_running",
+            "error": t("err_game_running", "Cannot modify game files while Rocket League is running. Please close the game and try again."),
+        }), 400
+
+    data = request.get_json(force=True) or {}
+    pkg_dir = data.get("pkg_dir")
+    only_outdated = bool(data.get("only_outdated", False))
+    if not pkg_dir:
+        return jsonify({"ok": False, "error": "Pasta CookedPCConsole não configurada."}), 400
+
+    logs = []
+    try:
+        result = repair_all_swaps(pkg_dir, only_outdated=only_outdated, log_cb=logs.append)
+        return jsonify({"ok": result["failed"] == 0, **result, "logs": logs})
+    except PermissionError as e:
+        logs.append(t("err_prefix", "❌ Error: {error}").format(error=str(e)))
+        return jsonify({"ok": False, "error_type": "permission_denied", "error": str(e), "logs": logs}), 403
+    except Exception as e:
+        logs.append(t("err_prefix", "❌ Error: {error}").format(error=str(e)))
+        return jsonify({"ok": False, "error": str(e), "logs": logs}), 500
+
+
 @app.route("/api/backups", methods=["GET"])
 def get_backups():
     pkg_dir = request.args.get("pkg_dir", "")
@@ -274,9 +316,15 @@ def get_backups():
         backups = list_backups(pkg_dir)
         for b in backups:
             b["display_name"] = prettify_filename(b["file"])
-        return jsonify({"backups": backups})
+        outdated_count = sum(1 for b in backups if b.get("needs_repair"))
+        repairable_count = sum(1 for b in backups if b.get("has_recipe"))
+        return jsonify({
+            "backups": backups,
+            "outdated_count": outdated_count,
+            "repairable_count": repairable_count,
+        })
     except Exception as e:
-        return jsonify({"backups": [], "error": str(e)})
+        return jsonify({"backups": [], "outdated_count": 0, "repairable_count": 0, "error": str(e)})
 
 
 # ─── Color Variants ───────────────────────────────────────────────────────────

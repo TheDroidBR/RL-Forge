@@ -5,6 +5,13 @@ from core.engines.body_engine import BodySwapEngine
 from core.engines.decal_engine import DecalSwapEngine
 from core.engines.goal_explosion_engine import GoalExplosionSwapEngine
 from core.engines.boost_engine import BoostSwapEngine
+from core.engines.antenna_engine import AntennaSwapEngine
+from core.engines.topper_engine import TopperSwapEngine
+from core.engines.banner_engine import PlayerBannerSwapEngine
+from core.engines.trail_engine import TrailSwapEngine
+from core.engines.engine_audio_engine import EngineAudioSwapEngine
+from core.engines.avatar_border_engine import AvatarBorderSwapEngine
+from core.engines.paint_finish_engine import PaintFinishSwapEngine
 
 
 class SwapEngineDispatcher:
@@ -12,7 +19,7 @@ class SwapEngineDispatcher:
     Roteador / Despachante inteligente de motores de swap.
     Garante que cada tipo de item seja processado exclusivamente
     pelo seu motor especializado (Strategy Pattern), mantendo
-    isolamento absoluto entre Boosts, Rodas, Carros e Decalques.
+    isolamento absoluto entre todos os slots cosméticos.
     """
 
     ENGINES: dict[str, Type[BaseSwapEngine]] = {
@@ -22,6 +29,14 @@ class SwapEngineDispatcher:
         "rocket boost": BoostSwapEngine,
         "boost": BoostSwapEngine,
         "goal explosion": GoalExplosionSwapEngine,
+        "antenna": AntennaSwapEngine,
+        "topper": TopperSwapEngine,
+        "player banner": PlayerBannerSwapEngine,
+        "trail": TrailSwapEngine,
+        "engine audio": EngineAudioSwapEngine,
+        "avatar border": AvatarBorderSwapEngine,
+        "paint finish": PaintFinishSwapEngine,
+        "__texture__": BaseSwapEngine,
     }
 
     @classmethod
@@ -43,6 +58,20 @@ class SwapEngineDispatcher:
             return BoostSwapEngine
         if "explosion" in name_lower:
             return GoalExplosionSwapEngine
+        if name_lower.startswith("antenna_"):
+            return AntennaSwapEngine
+        if name_lower.startswith("hat_"):
+            return TopperSwapEngine
+        if name_lower.startswith("playerbanner_"):
+            return PlayerBannerSwapEngine
+        if name_lower.startswith("ss_"):
+            return TrailSwapEngine
+        if name_lower.startswith("engineaudio_"):
+            return EngineAudioSwapEngine
+        if name_lower.startswith("avatarborder_"):
+            return AvatarBorderSwapEngine
+        if name_lower.startswith("paintfinish_"):
+            return PaintFinishSwapEngine
 
         return BaseSwapEngine
 

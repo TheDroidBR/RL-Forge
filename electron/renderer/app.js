@@ -39,10 +39,12 @@ const api = {
   saveConfig:       (data)  => api.post("/api/config", data),
   products:         (p)     => api.get("/api/products", p),
   fetchProducts:    ()      => api.post("/api/products/fetch"),
+  autoUpdateProducts: ()    => api.post("/api/products/auto-update"),
   slots:            ()      => api.get("/api/slots"),
   swap:             (d)     => api.post("/api/swap", d),
   restore:          (d)     => api.post("/api/restore", d),
   restoreAll:       (d)     => api.post("/api/restore-all", d),
+  repairAllSwaps:   (d)     => api.post("/api/swaps/repair-all", d),
   backups:          (dir)   => api.get("/api/backups", { pkg_dir: dir }),
   colorVariants:    (name)  => api.get("/api/color-variants", { name }),
   autodetect:       (plat)  => api.get("/api/autodetect", { platform: plat }),
@@ -86,6 +88,11 @@ const state = {
   customHexFlame: null,
   flameMagnet: true,
   recentColors: [],
+
+  // Body Neon Underglow
+  neonPreset: "off",
+  neonColor: "#00f0ff",
+  neonColor2: "#ff00d4",
 
   // Combos
   combos: [],
@@ -170,12 +177,13 @@ function applyTranslations() {
       ? (state.lang === "en" ? "Custom" : "Personalizada")
       : (state.lang === "en" ? "None" : "Nenhuma");
   }
+  updateNeonUI();
 
   // Update Credits screen dynamically
   const creditsVerEl = document.getElementById("credits-version");
   if (creditsVerEl) {
     const licFmt = t("credits_version_license", "v{version} — Under GNU GPL v3.0 License");
-    creditsVerEl.textContent = licFmt.replace("{version}", "2.1.0");
+    creditsVerEl.textContent = licFmt.replace("{version}", "2.2.0");
   }
 
   const creditsBodyEl = document.getElementById("credits-body");
@@ -658,6 +666,58 @@ function updatePaintSectionVisibility() {
   }
 }
 
+function updateNeonUI() {
+  const select = document.getElementById("neon-preset-select");
+  const bar = document.getElementById("neon-preview-bar");
+  const c1Wrap = document.getElementById("neon-color1-wrapper");
+  const c2Wrap = document.getElementById("neon-color2-wrapper");
+  const c1Swatch = document.getElementById("neon-color1-swatch");
+  const c1Hex = document.getElementById("neon-color1-hex");
+  const c2Swatch = document.getElementById("neon-color2-swatch");
+  const c2Hex = document.getElementById("neon-color2-hex");
+  const c2Label = document.getElementById("neon-color2-label");
+
+  const preset = state.neonPreset || "off";
+  if (select && select.value !== preset) select.value = preset;
+
+  const needsC1 = ["solid", "pulse", "dual_fade", "boost_reactive"].includes(preset);
+  const needsC2 = ["dual_fade", "boost_reactive"].includes(preset);
+
+  if (c1Wrap) c1Wrap.style.display = needsC1 ? "flex" : "none";
+  if (c2Wrap) c2Wrap.style.display = needsC2 ? "flex" : "none";
+
+  if (c1Swatch) c1Swatch.style.background = state.neonColor;
+  if (c1Hex) c1Hex.textContent = state.neonColor;
+  if (c2Swatch) c2Swatch.style.background = state.neonColor2;
+  if (c2Hex) c2Hex.textContent = state.neonColor2;
+  if (c2Label) {
+    c2Label.textContent = preset === "boost_reactive"
+      ? t("neon_boost_color_label", "Cor no Boost")
+      : t("neon_color2_label", "Cor Secundária");
+  }
+
+  if (bar) {
+    if (preset === "off") {
+      bar.style.display = "none";
+    } else {
+      bar.style.display = "block";
+      bar.className = `neon-preview-bar mode-${preset}`;
+      bar.style.setProperty("--neon-c1", state.neonColor);
+      bar.style.setProperty("--neon-c2", state.neonColor2);
+    }
+  }
+}
+
+function updateNeonSectionVisibility() {
+  const section = document.getElementById("body-neon-section");
+  const selected = state.target.selected || state.orig.selected;
+  const isBody = selected && selected.Slot === "Body";
+  if (section) {
+    section.style.display = isBody ? "flex" : "none";
+  }
+  updateNeonUI();
+}
+
 function updateFlameSectionVisibility() {
   const section = document.getElementById("boost-flame-section");
   const isBoost = state.target.selected && state.target.selected.Slot === "Rocket Boost";
@@ -665,6 +725,7 @@ function updateFlameSectionVisibility() {
     section.style.display = isBoost ? "flex" : "none";
   }
   updatePaintSectionVisibility();
+  updateNeonSectionVisibility();
 }
 
 function addRecentColor(hex) {
@@ -733,6 +794,8 @@ async function doSwap() {
   logLine(`🔄 Swap: ${orig.Name} ← ${target.Name}`);
 
   try {
+    const isBodyTarget = target.Slot === "Body";
+    const activeNeon = isBodyTarget && state.neonPreset && state.neonPreset !== "off";
     const payload = {
       orig_name:     orig.Name,
       target_name:   target.Name,
@@ -740,6 +803,9 @@ async function doSwap() {
       hex_color:     state.customHex || null,
       rgb_intensity: state.intensity,
       hex_color_flame: state.flameMagnet ? (state.customHex || null) : (state.customHexFlame || null),
+      neon_preset:   activeNeon ? state.neonPreset : null,
+      neon_color:    activeNeon ? state.neonColor : null,
+      neon_color_2:  activeNeon ? state.neonColor2 : null,
     };
     const res = await api.swap(payload);
     logLines(res.logs || []);
@@ -878,6 +944,8 @@ async function saveCurrentCombo(name) {
     toast(t("select_both_items", "Selecione itens nos dois painéis primeiro."), "error");
     return;
   }
+  const isBodyCombo = (state.target.selected && state.target.selected.Slot === "Body");
+  const activeNeon = isBodyCombo && state.neonPreset && state.neonPreset !== "off";
   const swapEntry = {
     orig_name:   state.orig.selected.Name,
     target_name: state.target.selected.Name,
@@ -886,6 +954,9 @@ async function saveCurrentCombo(name) {
     intensity:   state.intensity,
     hex_color_flame: state.flameMagnet ? null : state.customHexFlame,
     magnet:      state.flameMagnet,
+    neon_preset: activeNeon ? state.neonPreset : "off",
+    neon_color:  activeNeon ? state.neonColor : null,
+    neon_color_2: activeNeon ? state.neonColor2 : null,
   };
   state.combos.push({ name, swaps: [swapEntry] });
   state.config.combos = state.combos;
@@ -910,6 +981,9 @@ async function applyCombo(combo) {
         hex_color:     sw.hex_color || null,
         rgb_intensity: sw.intensity || 1.0,
         hex_color_flame: sw.magnet ? (sw.hex_color || null) : (sw.hex_color_flame || null),
+        neon_preset:   (sw.neon_preset && sw.neon_preset !== "off") ? sw.neon_preset : null,
+        neon_color:    sw.neon_color || null,
+        neon_color_2:  sw.neon_color_2 || null,
       });
       logLines(res.logs || []);
       if (!res.ok) {
@@ -993,8 +1067,22 @@ async function loadBackups() {
   }
 
   try {
-    const { backups } = await api.backups(pkgDir);
+    const data = await api.backups(pkgDir);
+    const backups = data.backups || [];
+    const outdatedCount = data.outdated_count || 0;
+    const repairableCount = data.repairable_count || 0;
     list.innerHTML = "";
+
+    const repairBtn = document.getElementById("btn-repair-swaps");
+    if (repairBtn) {
+      const baseLabel = t("btn_repair_swaps", "🔧 Reparar Swaps");
+      repairBtn.textContent = outdatedCount > 0 ? `${baseLabel} (${outdatedCount})` : baseLabel;
+      repairBtn.classList.toggle("has-outdated", outdatedCount > 0);
+      repairBtn.disabled = repairableCount === 0;
+      repairBtn.title = repairableCount === 0
+        ? t("repair_no_recipes_tooltip", "Nenhuma receita de swap salva ainda. Novos swaps serão salvos automaticamente para reparo após updates do jogo.")
+        : "";
+    }
 
     // Always re-append empty so the DOM reference is never lost
     if (empty) list.appendChild(empty);
@@ -1010,10 +1098,21 @@ async function loadBackups() {
       const card = document.createElement("div");
       card.className = "backup-card";
 
+      const info = document.createElement("div");
+      info.className = "backup-card-info";
+
       const name = document.createElement("span");
       name.className = "backup-card-name";
       const displayName = (b.display_name || b.name).replace(/\.upk$/i, "");
       name.textContent = displayName;
+      info.appendChild(name);
+
+      if (b.target_label) {
+        const sub = document.createElement("span");
+        sub.className = "backup-card-sub";
+        sub.textContent = `${b.orig_label || b.name} → ${b.target_label}`;
+        info.appendChild(sub);
+      }
 
       const btn = document.createElement("button");
       btn.className = "btn-outline";
@@ -1057,13 +1156,67 @@ async function loadBackups() {
         });
       }
 
-      card.append(name, btn);
+      card.append(info);
+      if (b.needs_repair) {
+        const badge = document.createElement("span");
+        badge.className = "backup-badge-outdated";
+        badge.textContent = t("repair_badge_outdated", "Desfeito por update");
+        card.appendChild(badge);
+      }
+      card.appendChild(btn);
       list.appendChild(card);
     });
   } catch (err) {
     list.innerHTML = `<div class="loading-cards"><span style="color:var(--danger)">❌ ${err.message}</span></div>`;
     // Re-append empty even in error path so it stays in the DOM
     if (empty) list.appendChild(empty);
+  }
+}
+
+async function repairAllSwaps() {
+  if (await checkGameRunningAndWarn()) return;
+
+  const pkgDir = state.config.pkg_dir;
+  if (!pkgDir) { toast(t("folder_not_configured_title", "⚠️ Pasta não configurada"), "error"); return; }
+
+  const btn = document.getElementById("btn-repair-swaps");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api.repairAllSwaps({ pkg_dir: pkgDir, only_outdated: false });
+    logLines(res.logs || []);
+    if (res.failed > 0) {
+      toast(
+        t("repair_partial_fmt", "⚠️ {repaired}/{total} swaps reparados ({failed} falharam — veja o console).")
+          .replace("{repaired}", res.repaired)
+          .replace("{total}", res.total)
+          .replace("{failed}", res.failed),
+        "error"
+      );
+    } else if (res.repaired > 0) {
+      toast(
+        t("repair_completed_fmt", "✅ {repaired}/{total} swaps reparados!")
+          .replace("{repaired}", res.repaired)
+          .replace("{total}", res.total),
+        "success"
+      );
+    } else {
+      toast(t("repair_none_needed", "✅ Todos os swaps já estão íntegros!"), "success");
+    }
+    loadBackups();
+  } catch (err) {
+    const isGameRunningErr = err.message.includes("Rocket League") || err.message.includes("game files") || err.message.includes("arquivos do jogo");
+    if (isGameRunningErr) {
+      await showModal({
+        title: t("modal_game_running_title", "⚠️ Rocket League Aberto"),
+        body: t("modal_game_running_body", "Não é possível fazer swaps ou restaurações enquanto o Rocket League estiver aberto. Por favor, feche o jogo primeiro!"),
+        confirm: t("btn_close_warning", "Entendi"),
+        hideCancel: true,
+      });
+    } else {
+      toast(err.message, "error");
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1597,6 +1750,9 @@ async function init() {
   // Load ALL products (client-side filtering from here on)
   await loadAllProducts();
 
+  // Check Toga-Files silently in the background (ETag + 6h cooldown)
+  autoUpdateProductsSilent();
+
   // Restore color UI
   updateColorUI(null);
   updateFlameSectionVisibility();
@@ -1619,14 +1775,21 @@ async function init() {
   document.getElementById("btn-platform-epic").addEventListener("click",  () => setPlatform("epic"));
   document.getElementById("btn-platform-steam").addEventListener("click", () => setPlatform("steam"));
 
-  // Update items
+  // Update items (manual force check)
   document.getElementById("btn-update-items").addEventListener("click", async () => {
     const btn = document.getElementById("btn-update-items");
     btn.disabled = true;
     try {
-      await api.fetchProducts();
-      await loadAllProducts();
-      toast(t("items_updated_success", "✅ Itens atualizados!"), "success");
+      const res = await api.fetchProducts();
+      if (res && res.updated) {
+        await loadAllProducts();
+        const addedTxt = res.added > 0 ? ` (+${res.added})` : "";
+        toast(t("items_updated_success", `✅ Itens atualizados! ${res.count} itens${addedTxt}`), "success");
+        addLog(`☁️ products.csv atualizado: ${res.count} itens${addedTxt}.`, "success");
+      } else {
+        const cnt = res && res.count ? ` (${res.count})` : "";
+        toast(`✅ Banco de itens já está atualizado${cnt}.`, "success");
+      }
     } catch (err) {
       toast(err.message, "error");
     } finally {
@@ -1734,6 +1897,58 @@ async function init() {
   // Restore initial flame magnet UI state
   setFlameMagnet(true);
 
+  // Body Neon Underglow controls
+  const neonPresetSelect = document.getElementById("neon-preset-select");
+  if (neonPresetSelect) {
+    neonPresetSelect.addEventListener("change", (e) => {
+      state.neonPreset = e.target.value || "off";
+      updateNeonUI();
+    });
+  }
+  const nativeNeon1 = document.getElementById("native-neon-color1-picker");
+  if (nativeNeon1) {
+    nativeNeon1.addEventListener("input", (e) => {
+      state.neonColor = e.target.value;
+      updateNeonUI();
+    });
+  }
+  const btnNeon1 = document.getElementById("btn-select-neon-color1");
+  if (btnNeon1 && nativeNeon1) {
+    btnNeon1.addEventListener("click", () => {
+      nativeNeon1.value = state.neonColor || "#00f0ff";
+      nativeNeon1.click();
+    });
+  }
+  const swatchNeon1 = document.getElementById("neon-color1-swatch");
+  if (swatchNeon1 && nativeNeon1) {
+    swatchNeon1.addEventListener("click", () => {
+      nativeNeon1.value = state.neonColor || "#00f0ff";
+      nativeNeon1.click();
+    });
+  }
+  const nativeNeon2 = document.getElementById("native-neon-color2-picker");
+  if (nativeNeon2) {
+    nativeNeon2.addEventListener("input", (e) => {
+      state.neonColor2 = e.target.value;
+      updateNeonUI();
+    });
+  }
+  const btnNeon2 = document.getElementById("btn-select-neon-color2");
+  if (btnNeon2 && nativeNeon2) {
+    btnNeon2.addEventListener("click", () => {
+      nativeNeon2.value = state.neonColor2 || "#ff00d4";
+      nativeNeon2.click();
+    });
+  }
+  const swatchNeon2 = document.getElementById("neon-color2-swatch");
+  if (swatchNeon2 && nativeNeon2) {
+    swatchNeon2.addEventListener("click", () => {
+      nativeNeon2.value = state.neonColor2 || "#ff00d4";
+      nativeNeon2.click();
+    });
+  }
+  updateNeonUI();
+
   // Swap btn
   document.getElementById("btn-swap").addEventListener("click", doSwap);
 
@@ -1750,6 +1965,8 @@ async function init() {
 
   // Backups
   document.getElementById("btn-restore-all").addEventListener("click", restoreAll);
+  const btnRepairSwaps = document.getElementById("btn-repair-swaps");
+  if (btnRepairSwaps) btnRepairSwaps.addEventListener("click", repairAllSwaps);
   document.getElementById("btn-refresh-backups").addEventListener("click", loadBackups);
 
   // Console clear
@@ -1806,6 +2023,22 @@ async function switchLang(lang) {
   renderCombos();
   if (state.activeTab === "backups") {
     loadBackups();
+  }
+}
+
+async function autoUpdateProductsSilent() {
+  try {
+    const res = await api.autoUpdateProducts();
+    if (res && res.ok && res.updated) {
+      await loadAllProducts();
+      const addedTxt = res.added > 0 ? ` (+${res.added})` : "";
+      const msg = `☁️ Banco de itens atualizado automaticamente: ${res.count} itens${addedTxt}.`;
+      addLog(msg, "success");
+      toast(msg, "success");
+    }
+  } catch (err) {
+    // Silent on offline/network errors during background auto-update
+    console.debug("Auto-update products skipped:", err);
   }
 }
 

@@ -12,8 +12,11 @@ from cryptography.hazmat.backends import default_backend
 
 from core.i18n import t
 from core.upk import (
+    UPK_MAGIC,
+    DEFAULT_AES_KEY_BYTES,
     decrypt_upk,
     encrypt_upk,
+    detect_chunk_stride,
     patch_names,
     patch_upk_colors,
     get_package_names_from_file,
@@ -122,88 +125,128 @@ class BaseSwapEngine:
     def decrypt(self, target_file: Path, decrypted_path: Path) -> None:
         """
         Descriptografa o pacote alvo.
-        Detecta automaticamente pacotes SeekFree multi-chunk e os descompacta
-        de forma íntegra e sem perda de streams (Wwise, partículas, etc.).
-        Para pacotes de chunk único ou legados, utiliza decrypt_upk como fallback.
+        Suporta nativamente TODOS os pacotes SeekFree zlib (1 ou múltiplos chunks,
+        stride 36 ou 24) com preservação 100% lossless e sem depender do RLUPKTool.exe
+        externo (eliminando travamentos e UnicodeDecodeError em arquivos _T_SF.upk).
+        Para pacotes legados ou não-zlib, utiliza decrypt_upk como fallback.
         """
         self.log(t("log_decrypting", "[1/4] Decrypting {name}...").format(name=target_file.name))
 
         data = target_file.read_bytes()
-        key = resolve_aes_key_bytes(self.target_aes)
+        primary_key = resolve_aes_key_bytes(self.target_aes)
+        keys_to_try = [primary_key]
+        if primary_key != DEFAULT_AES_KEY_BYTES:
+            keys_to_try.append(DEFAULT_AES_KEY_BYTES)
 
-        if len(data) < 128:
+        if len(data) < 128 or struct.unpack_from("<I", data, 0)[0] != UPK_MAGIC:
             self.is_multichunk = False
             decrypt_upk(str(target_file), self.target_aes, str(decrypted_path))
             return
 
+        lic_ver = struct.unpack_from("<H", data, 6)[0]
         total_hdr_sz = struct.unpack_from("<i", data, 8)[0]
         folder_len = struct.unpack_from("<i", data, 12)[0]
         pos = 16 + (folder_len if folder_len > 0 else -folder_len * 2) + 4
         _, name_off, _, _, _, _, dep_off = struct.unpack_from("<iiiiiii", data, pos)
 
-        enc_len = (total_hdr_sz - name_off + 15) & ~15
-        if name_off + enc_len > len(data) or dep_off <= 0:
+        hdr_len = total_hdr_sz - name_off
+        full_blocks = (hdr_len // 16) * 16
+        if name_off <= 0 or hdr_len <= 0 or total_hdr_sz > len(data) or dep_off < name_off:
             self.is_multichunk = False
             decrypt_upk(str(target_file), self.target_aes, str(decrypted_path))
             return
-
-        cipher = Cipher(algorithms.AES(key), modes.ECB(), backend=default_backend())
-        dec_header = bytearray(cipher.decryptor().update(data[name_off : name_off + enc_len]))
 
         rel_dep = dep_off - name_off
-        if rel_dep < 0 or rel_dep + 4 > len(dec_header):
-            self.is_multichunk = False
-            decrypt_upk(str(target_file), self.target_aes, str(decrypted_path))
-            return
+        for key in keys_to_try:
+            try:
+                cipher = Cipher(algorithms.AES(key), modes.ECB(), backend=default_backend())
+                dec_header = (
+                    bytearray(cipher.decryptor().update(data[name_off : name_off + full_blocks]))
+                    if full_blocks > 0
+                    else bytearray()
+                )
+                if hdr_len > full_blocks:
+                    dec_header.extend(data[name_off + full_blocks : total_hdr_sz])
 
-        num_chunks = struct.unpack_from("<i", dec_header, rel_dep)[0]
+                if rel_dep + 4 > len(dec_header):
+                    continue
 
-        if num_chunks <= 1:
-            self.is_multichunk = False
-            decrypt_upk(str(target_file), self.target_aes, str(decrypted_path))
-            return
+                num_chunks = struct.unpack_from("<i", dec_header, rel_dep)[0]
+                if num_chunks < 1 or num_chunks > 100:
+                    continue
 
-        stride = 24
-        if rel_dep + 4 + 36 <= len(dec_header):
-            u0, us0, c0, cs0 = struct.unpack_from("<QiQi", dec_header, rel_dep + 4)
-            u1_36 = struct.unpack_from("<Q", dec_header, rel_dep + 4 + 36)[0]
-            u1_24 = struct.unpack_from("<Q", dec_header, rel_dep + 4 + 24)[0]
-            if u1_36 == (u0 + us0) or (u1_36 > 0 and u1_24 == 0):
-                stride = 36
+                stride = detect_chunk_stride(
+                    dec_header, rel_dep, num_chunks, raw_file=data, licensee_version=lic_ver
+                )
 
-        self.is_multichunk = True
-        self.chunk_stride = stride
-        self.orig_total_hdr_sz = total_hdr_sz
-        self.orig_name_off = name_off
-        self.orig_dep_off = dep_off
-        self.chunk_metas = []
+                metas: list[tuple[int, int]] = []
+                uncomp_chunks: list[bytearray] = []
+                ok = True
+                for i in range(num_chunks):
+                    entry_pos = rel_dep + 4 + i * stride
+                    if entry_pos + 24 > len(dec_header):
+                        ok = False
+                        break
+                    u_off, u_sz, c_off, c_sz = struct.unpack_from("<QiQi", dec_header, entry_pos)
+                    if c_off < 0 or c_sz <= 0 or c_off + 16 > len(data) or c_off + c_sz > len(data):
+                        ok = False
+                        break
+                    c_magic, c_block_sz, _, c_uncomp_tot = struct.unpack_from("<IIII", data, c_off)
+                    if c_magic != UPK_MAGIC or c_block_sz <= 0 or c_uncomp_tot < 0:
+                        ok = False
+                        break
+                    num_sub = (c_uncomp_tot + c_block_sz - 1) // c_block_sz
+                    sub_hdr_end = c_off + 16 + num_sub * 8
+                    if sub_hdr_end > len(data):
+                        ok = False
+                        break
+                    sub_blocks = [
+                        struct.unpack_from("<II", data, c_off + 16 + j * 8) for j in range(num_sub)
+                    ]
 
-        uncomp_chunks = []
-        for i in range(num_chunks):
-            entry_pos = rel_dep + 4 + i * stride
-            u_off, u_sz, c_off, c_sz = struct.unpack_from("<QiQi", dec_header, entry_pos)
-            self.chunk_metas.append((u_off, u_sz))
+                    c_decomp = bytearray()
+                    cur = sub_hdr_end
+                    for sub_csz, sub_usz in sub_blocks:
+                        if sub_csz <= 0 or cur + sub_csz > len(data):
+                            ok = False
+                            break
+                        dec_sub = zlib.decompress(data[cur : cur + sub_csz])
+                        if len(dec_sub) != sub_usz:
+                            ok = False
+                            break
+                        c_decomp.extend(dec_sub)
+                        cur += sub_csz
+                    if not ok:
+                        break
+                    metas.append((u_off, u_sz))
+                    uncomp_chunks.append(c_decomp)
 
-            c_magic, c_block_sz, c_comp_tot, c_uncomp_tot = struct.unpack_from("<IIII", data, c_off)
-            num_sub = (c_uncomp_tot + c_block_sz - 1) // c_block_sz
-            sub_blocks = [struct.unpack_from("<II", data, c_off + 16 + j * 8) for j in range(num_sub)]
+                if not ok or not uncomp_chunks:
+                    continue
 
-            c_decomp = bytearray()
-            cur = c_off + 16 + num_sub * 8
-            for sub_csz, sub_usz in sub_blocks:
-                c_decomp.extend(zlib.decompress(data[cur : cur + sub_csz]))
-                cur += sub_csz
-            uncomp_chunks.append(c_decomp)
+                self.is_multichunk = True
+                self.chunk_stride = stride
+                self.orig_total_hdr_sz = total_hdr_sz
+                self.orig_name_off = name_off
+                self.orig_dep_off = dep_off
+                self.chunk_metas = metas
 
-        full_decrypted = bytearray(data[:name_off])
-        full_decrypted.extend(dec_header[: total_hdr_sz - name_off])
-        self.chunk_offsets_uncomp = []
-        for chunk_data in uncomp_chunks:
-            self.chunk_offsets_uncomp.append(len(full_decrypted))
-            full_decrypted.extend(chunk_data)
+                full_decrypted = bytearray(data[:name_off])
+                full_decrypted.extend(dec_header[: total_hdr_sz - name_off])
+                self.chunk_offsets_uncomp = []
+                for chunk_data in uncomp_chunks:
+                    self.chunk_offsets_uncomp.append(len(full_decrypted))
+                    full_decrypted.extend(chunk_data)
 
-        with open(decrypted_path, "wb") as f:
-            f.write(full_decrypted)
+                with open(decrypted_path, "wb") as f:
+                    f.write(full_decrypted)
+                return
+            except Exception:
+                continue
+
+        # Fallback to RLUPKTool only for non-SeekFree / non-zlib legacy packages
+        self.is_multichunk = False
+        decrypt_upk(str(target_file), self.target_aes, str(decrypted_path))
 
     def read_equipped_names(self, backup_path: Path) -> list[str]:
         """Lê os FNames do pacote original no backup."""
@@ -212,17 +255,46 @@ class BaseSwapEngine:
     def patch_nametable(self, data: bytes, equipped_names: list[str]) -> bytes:
         """
         Aplica a substituição na tabela de nomes.
-        Pode ser estendido/sobrescrito por cada motor especializado.
+        Sempre mapeia o pacote raiz (target_package -> orig_package) e a variante
+        SeekFree ({pkg}_SF), além do nome específico do item quando diferente.
+        Para pacotes de textura (_T_SF.upk), também mapeia TThumbnail.
         """
         self.log(t("log_altering_nametable", "[2/4] Altering name table: {target} -> {orig}...").format(
             target=self.target_name, orig=self.orig_name
         ))
-        return patch_names(
+
+        extra_mappings: list[tuple[str, str]] = []
+        if self.target_package.endswith("_T") and self.orig_package.endswith("_T"):
+            t_base = self.target_package[:-2]
+            o_base = self.orig_package[:-2]
+            # Always keep root texture package mapped t_base_T -> o_base_T (never overwrite it
+            # with item_name_T when o_base != orig_name, e.g. explosion_basic vs Explosion_Basic_Green).
+            t_thumb_src = f"{t_base}_TThumbnail"
+            o_thumb_dst = f"{o_base}_TThumbnail"
+            if self.orig_name.lower() != o_base.lower() and f"{self.orig_name}_tthumbnail" in {n.lower() for n in equipped_names}:
+                o_thumb_dst = f"{self.orig_name}_TThumbnail"
+            extra_mappings.append((t_thumb_src, o_thumb_dst))
+            if self.target_name.lower() != t_base.lower():
+                extra_mappings.append((f"{self.target_name}_TThumbnail", o_thumb_dst))
+
+        data = patch_names(
             data,
-            self.target_name,
-            self.orig_name,
-            equipped_names=equipped_names
+            self.target_package,
+            self.orig_package,
+            equipped_names=equipped_names,
+            extra_mappings=extra_mappings or None,
         )
+
+        if not (self.target_package.endswith("_T") and self.orig_package.endswith("_T")):
+            if self.target_name.lower() != self.target_package.lower() or self.orig_name.lower() != self.orig_package.lower():
+                data = patch_names(
+                    data,
+                    self.target_name,
+                    self.orig_name,
+                    equipped_names=equipped_names,
+                )
+
+        return data
 
     def patch_colors(self, data: bytes) -> bytes:
         """Aplica cores customizadas nos shaders/materiais."""
@@ -259,7 +331,7 @@ class BaseSwapEngine:
             encrypt_upk(str(patched_path), self.orig_aes, str(reenc_path))
             return
 
-        self.log(t("log_recrypting", "[3/4] Re-encrypting (Lossless Multi-Chunk UE3 Engine)..."))
+        self.log(t("log_recrypting", "[3/4] Re-encrypting (Lossless Native UE3 Engine)..."))
 
         patched_data = patched_path.read_bytes()
         key = resolve_aes_key_bytes(self.orig_aes)
@@ -312,15 +384,19 @@ class BaseSwapEngine:
                 struct.pack_into("<QiQi", mod_header, entry_pos, new_u_off, tot_u, cur_comp_off, c_sz)
             cur_comp_off += c_sz
 
-        enc_block = bytearray(mod_header)
-        if len(enc_block) % 16 != 0:
-            enc_block.extend(b"\x00" * (16 - len(enc_block) % 16))
-
+        hdr_len = total_hdr_sz - name_off
+        full_blocks = (hdr_len // 16) * 16
         cipher_enc = Cipher(algorithms.AES(key), modes.ECB(), backend=default_backend())
-        enc_res = cipher_enc.encryptor().update(bytes(enc_block))
+        enc_res = (
+            cipher_enc.encryptor().update(bytes(mod_header[:full_blocks]))
+            if full_blocks > 0
+            else b""
+        )
 
         out_data = bytearray(patched_data[:name_off])
-        out_data.extend(enc_res[: total_hdr_sz - name_off])
+        out_data.extend(enc_res)
+        if hdr_len > full_blocks:
+            out_data.extend(mod_header[full_blocks:hdr_len])
         for s in comp_streams:
             out_data.extend(s)
 
@@ -328,13 +404,19 @@ class BaseSwapEngine:
             f.write(out_data)
 
 
-    def validate(self, reenc_path: Path) -> dict:
+    def validate(self, reenc_path: Path, backup_path: Path | None = None) -> dict:
         """
-        Valida a integridade binária do pacote através do UE3PackageLoader.
-        Garante que o jogo nunca receberá um pacote corrompido ou com ponteiro quebrado.
+        Valida a integridade binária e o contrato do pacote através do UE3PackageLoader.
+        Garante que o jogo nunca receberá um pacote corrompido, com NaN/Inf ou contrato quebrado.
         """
         key_bytes = resolve_aes_key_bytes(self.orig_aes)
-        report = UE3PackageLoader.validate_file(reenc_path, key_bytes)
+        report = UE3PackageLoader.validate_file(
+            reenc_path,
+            key_bytes,
+            orig_backup_path=backup_path,
+            orig_aes_key=key_bytes,
+            expected_package=self.orig_package,
+        )
         if not report["is_valid"]:
             err_msg = report.get("predicted_error") or "Falha de integridade estrutural no pacote UPK."
             self.log(f"❌ [ABORTADO] Validador UE3 detectou risco de crash: {err_msg}")
@@ -356,6 +438,44 @@ class BaseSwapEngine:
                     temp_dest.unlink()
                 except Exception:
                     pass
+
+    def post_patch(self, data: bytes) -> bytes:
+        """Hook executado após patch de nomes e cores (ex: injeção de Neon Underglow)."""
+        return data
+
+    def _preserve_original_guid(self, data: bytes, backup_path: Path) -> bytes:
+        """Restore FPackageFileSummary.Guid from the original backup to avoid duplicate-GUID session collisions."""
+        try:
+            if not backup_path.exists() or backup_path.stat().st_size < 128 or len(data) < 128:
+                return data
+            with open(backup_path, "rb") as f:
+                bkp_hdr = f.read(256)
+            if len(bkp_hdr) < 128:
+                return data
+            if struct.unpack_from("<I", bkp_hdr, 0)[0] != UPK_MAGIC or struct.unpack_from("<I", data, 0)[0] != UPK_MAGIC:
+                return data
+
+            def _guid_offset(buf: bytes) -> int | None:
+                fl = struct.unpack_from("<i", buf, 12)[0]
+                fbytes = fl if fl > 0 else -fl * 2
+                pos = 16 + fbytes
+                if pos + 64 > len(buf):
+                    return None
+                name_off = struct.unpack_from("<i", buf, pos + 8)[0]
+                guid_off = pos + 4 + 28 + 16
+                if guid_off + 16 > name_off or guid_off + 16 > len(buf):
+                    return None
+                return guid_off
+
+            src_off = _guid_offset(bkp_hdr)
+            dst_off = _guid_offset(data)
+            if src_off is None or dst_off is None:
+                return data
+            out = bytearray(data)
+            out[dst_off : dst_off + 16] = bkp_hdr[src_off : src_off + 16]
+            return bytes(out)
+        except Exception:
+            return data
 
     def execute(self) -> dict:
         """Executa o ciclo completo de swap isolado."""
@@ -383,6 +503,12 @@ class BaseSwapEngine:
             # 5. Aplicar cores
             patched = self.patch_colors(patched)
 
+            # 5.5 Hook pós-patch (ex: Neon Underglow em carros)
+            patched = self.post_patch(patched)
+
+            # 5.6 Preservar FGuid original do pacote para evitar colisões de sessão com o UPK alvo
+            patched = self._preserve_original_guid(patched, backup_path)
+
             # 6. Gravar pacote descriptografado modificado
             with open(patched_path, "wb") as f:
                 f.write(patched)
@@ -390,8 +516,8 @@ class BaseSwapEngine:
             # 7. Re-criptografar
             self.encrypt(patched_path, reenc_path)
 
-            # 8. Validar estruturalmente com o motor UE3
-            val_report = self.validate(reenc_path)
+            # 8. Validar estruturalmente e contra o contrato original com o motor UE3
+            val_report = self.validate(reenc_path, backup_path=backup_path)
 
             # 9. Instalar atomicamente no jogo
             self.install(reenc_path, orig_file)
