@@ -19,6 +19,7 @@ from core.upk import (
     detect_chunk_stride,
     patch_names,
     patch_upk_colors,
+    patch_infinium_black_thumbnail,
     get_package_names_from_file,
     resolve_aes_key_bytes,
 )
@@ -440,7 +441,13 @@ class BaseSwapEngine:
                     pass
 
     def post_patch(self, data: bytes) -> bytes:
-        """Hook executado após patch de nomes e cores (ex: injeção de Neon Underglow)."""
+        """Hook executado após patch de nomes e cores (ex: injeção de Neon Underglow / thumbnail)."""
+        if (
+            self.extra_args.get("infinium_black")
+            and self.target_package.lower() == "wheel_infinitymirror_t"
+        ):
+            self.log(t("log_applying_infinium_black_thumb", "🖼️ Updating inventory thumbnail to classic Infinium Black..."))
+            return patch_infinium_black_thumbnail(data)
         return data
 
     def _preserve_original_guid(self, data: bytes, backup_path: Path) -> bytes:

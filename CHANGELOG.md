@@ -4,6 +4,35 @@ All notable changes to RL Forge will be documented in this file.
 
 ---
 
+## [2.3.0] - 2027-01-01
+
+### 🚀 Added
+
+- **Inline Custom Decals — Zero `.tfc` / Zero `mods/` (`core/decal_injector.py`, `api/server.py`, `electron/renderer/`):**
+  - New **Decal** tab enabling custom PNG/JPG/AlphaConsole decals injected **100% inline** inside native Rocket League `.upk` packages (`PF_A8R8G8B8`, `flags=0x010000`, zero extra `.tfc` files, zero `mods/` folder) with full `UE3PackageLoader` pre-flight validation and original `FGuid` preservation.
+  - Supports **Octane**, **Fennec**, **Dominus** (Esports home `1_Diffuse_Skin` + `2_Diffuse_Skin_Mask` shader layout) and **Universal (`Use_UV1=1`)** templates for all cars.
+  - Added finish presets (**Painted/Matte**, **Metallic/Gloss**, or **Custom RGB Mask PNG**), resolution selector (`2048×2048` / `1024×1024`), automatic or custom `256×256` inventory thumbnail replacement (`_T_SF.upk`), and persisted source copies under `%APPDATA%\RLForge\custom_decals\applied\` for **Repair Swaps**.
+- **Universal Hood Logos (`TrimSheet`) Support (`core/decal_injector.py`, `core/decal_library.py`, `electron/renderer/decal_viewer3d.js`):**
+  - Uses pure full-color RLCS Universal Esports logo templates (`skin_autonrg_01` with ordered fallback to `skin_autofalcons_01`, `skin_autonip_01`, `skin_autotwistedminds_01`, `skin_autounifut_01`, and `skin_autosplittone`) so both full-color diffuse artwork and RGBA hood logos render accurately in-game without `RGB` mask darkening.
+  - Automatically composites hood logos onto `256×256` library and inventory thumbnails (`thumb_mode="auto"`), displays a **`LOGO`** badge on library cards, and renders the logo live on the hood in the 3D Showroom using Universal UV1 coordinates.
+- **External Custom Decal Library & AlphaConsole Importer (`core/decal_library.py`, `api/server.py`, `electron/main.js`, `electron/preload.js`, `electron/renderer/`):**
+  - Imports single images (`.png`/`.jpg`/`.webp`/`.bmp`), AlphaConsole `.zip` packs (with Zip Slip path-traversal protection), and local folders with automatic JSON/filename parsing for car template, diffuse, mask, logo, and thumbnail.
+  - Stores all library assets, imported packs, and 3D mesh caches strictly outside Rocket League's folder under `%APPDATA%\RLForge\`.
+- **Interactive 3D WebGL Car Showroom & 2D UV Inspector (`core/car_mesh.py`, `electron/renderer/decal_viewer3d.js`):**
+  - Extracts authentic UE3 `USkeletalMesh` LOD0 geometry (positions, normals, `UV0`, and `UV1`) for Octane, Fennec, and Dominus directly from clean game packages (read-only, cached under `%APPDATA%\RLForge\mesh_cache\`).
+  - Zero-dependency offline WebGL1 showroom with studio 3-point lighting, drag-to-orbit, zoom, camera presets (3/4, Side, Top, Rear), auto-rotate, matte/metallic preview, real-time hood logo projection, and a switchable 2D UV pan/zoom inspector with wireframe, original diffuse, and blueprint guides.
+- **Classic BakkesMod / AlphaConsole Infinium Black Preset (`core/upk.py`, `core/engines/wheel_engine.py`, `core/engines/base.py`, `core/swapper.py`, `api/server.py`, `core/i18n.py`, `data/images/infinium_black_thumb.png`, `electron/renderer/`):**
+  - Dedicated toggle card shown automatically when the target wheel is **Infinium** (`Wheel_InfinityMirror`), patching all `CustomColor` / `TireColor` / emissive / `PaintEmissiveMultiplier` parameters strictly in-place to recreate the classic "Black Hole Infinium" look while preserving the bright silver-white outer ring.
+  - Automatically locks wheel paint selection (UI and backend) when enabled to avoid conflicts, supports same-item swaps (`Infinium → Infinium Black`), persists inside `active_swaps.json` / **Repair Swaps** / Combo share codes (`"ib": 1`), and replaces the inventory icon (`Wheel_InfinityMirror_T_SF.upk`) with the matching bundled Infinium Black thumbnail.
+
+### 🐛 Fixes
+
+- **Neon Underglow Height Fine-Tuning (`core/neon_injector.py`):** Tuned automatic per-car `Underglow` Z offset clearance (`+0.96`, Fennec `StartLocation.Z = -8.65`) to eliminate clipping into arena snow/grass while keeping wheel clearance balanced across maps.
+- **Bundled Image Fallback in Local API (`api/server.py`):** `/api/images/<name>` now falls back to `get_base_dir() / "data" / "images" / <name>` so bundled UI images (such as `infinium_black_thumb.png`) serve cleanly in both development and frozen PyInstaller builds.
+- **Custom Decal Logo Detection & Auto-Heal (`core/decal_library.py`):** Expanded logo filename/JSON key detection (`trim_sheet`, `decal_logo`, `universal_logo`, `auto_logo`, `team_logo`, `crest`, `badge`) and auto-heals legacy library entries missing `has_logo` when an unbaked `logo.png` is present.
+
+---
+
 ## [2.2.0] - 2026-12-30
 
 ### 🚀 Added

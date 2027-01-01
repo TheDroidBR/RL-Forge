@@ -1,7 +1,7 @@
 {
   "name": "rl-forge",
   "productName": "RL Forge",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Client-side item swap utility for Rocket League",
   "main": "main.js",
   "scripts": {

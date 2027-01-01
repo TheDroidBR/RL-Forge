@@ -56,6 +56,16 @@ const api = {
   toggleFav:        (name)  => api.post("/api/favorites/toggle", { name }),
   auditSwaps:       ()      => api.post("/api/validator/audit-swaps"),
   checkFile:        (filePath) => api.post("/api/validator/check-file", { file_path: filePath }),
+  customDecalTemplates: (pkgDir) => api.get("/api/custom-decal/templates", pkgDir ? { pkg_dir: pkgDir } : {}),
+  customDecalApply: (d)     => api.post("/api/custom-decal/apply", d),
+  customDecalExportUv: (d)  => api.post("/api/custom-decal/export-uv", d),
+  customDecalLibrary: (tid) => api.get("/api/custom-decal/library", tid ? { template_id: tid } : {}),
+  customDecalLibraryImport: (d) => api.post("/api/custom-decal/library/import", d),
+  async customDecalLibraryDelete(id) {
+    const res = await fetch(`/api/custom-decal/library/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`DELETE library item: ${res.status}`);
+    return res.json();
+  },
   imageUrl:         (name)  => `/api/images/${encodeURIComponent(name)}`,
 };
 
@@ -93,6 +103,9 @@ const state = {
   neonPreset: "off",
   neonColor: "#00f0ff",
   neonColor2: "#ff00d4",
+
+  // Classic BakkesMod / AlphaConsole Infinium Black
+  infiniumBlack: false,
 
   // Combos
   combos: [],
@@ -163,6 +176,7 @@ function applyTranslations() {
 
   // Reflect active state on language toggle buttons
   updateLangButtonUI(state.lang);
+  if (typeof cdUpdate3DBadge === "function") cdUpdate3DBadge();
 
   // Translate custom colors dynamically based on language
   const nameEl = document.getElementById("color-name-label");
@@ -183,7 +197,7 @@ function applyTranslations() {
   const creditsVerEl = document.getElementById("credits-version");
   if (creditsVerEl) {
     const licFmt = t("credits_version_license", "v{version} — Under GNU GPL v3.0 License");
-    creditsVerEl.textContent = licFmt.replace("{version}", "2.2.0");
+    creditsVerEl.textContent = licFmt.replace("{version}", "2.3.0");
   }
 
   const creditsBodyEl = document.getElementById("credits-body");
@@ -651,6 +665,40 @@ function setFlameMagnet(active) {
   }
 }
 
+function isInfiniumTarget(item) {
+  if (!item || item.Slot !== "Wheels") return false;
+  const pkg = (item.Package || item.Name || "").trim().toLowerCase();
+  return pkg === "wheel_infinitymirror";
+}
+
+function updateInfiniumBlackUI() {
+  const section = document.getElementById("infinium-black-section");
+  const checkbox = document.getElementById("infinium-black-checkbox");
+  const paintWrap = document.getElementById("paint-controls-wrapper");
+  const recentGrid = document.getElementById("recent-colors-grid");
+  const lockNotice = document.getElementById("paint-locked-notice");
+  const btnSelect = document.getElementById("btn-select-color");
+  const btnClear = document.getElementById("btn-clear-color");
+
+  const show = isInfiniumTarget(state.target.selected);
+  if (!show) {
+    state.infiniumBlack = false;
+  }
+  if (section) {
+    section.style.display = show ? "flex" : "none";
+  }
+  if (checkbox) {
+    checkbox.checked = !!(show && state.infiniumBlack);
+  }
+
+  const locked = show && !!state.infiniumBlack;
+  if (paintWrap) paintWrap.classList.toggle("disabled", locked);
+  if (recentGrid) recentGrid.classList.toggle("disabled", locked);
+  if (lockNotice) lockNotice.style.display = locked ? "block" : "none";
+  if (btnSelect) btnSelect.disabled = locked;
+  if (btnClear) btnClear.disabled = locked;
+}
+
 function updatePaintSectionVisibility() {
   const paintSection = document.getElementById("paint-section");
   const recentSection = document.getElementById("recent-colors-section");
@@ -664,6 +712,7 @@ function updatePaintSectionVisibility() {
   if (recentSection) {
     recentSection.style.display = isPaintable ? "block" : "none";
   }
+  updateInfiniumBlackUI();
 }
 
 function updateNeonUI() {
@@ -750,6 +799,7 @@ function renderRecentColors() {
     btn.style.background = hex;
     btn.title = hex;
     btn.addEventListener("click", () => {
+      if (state.infiniumBlack && isInfiniumTarget(state.target.selected)) return;
       document.getElementById("native-color-picker").value = hex;
       updateColorUI(hex);
     });
@@ -796,16 +846,18 @@ async function doSwap() {
   try {
     const isBodyTarget = target.Slot === "Body";
     const activeNeon = isBodyTarget && state.neonPreset && state.neonPreset !== "off";
+    const activeInfiniumBlack = isInfiniumTarget(target) && !!state.infiniumBlack;
     const payload = {
-      orig_name:     orig.Name,
-      target_name:   target.Name,
-      pkg_dir:       pkgDir,
-      hex_color:     state.customHex || null,
-      rgb_intensity: state.intensity,
-      hex_color_flame: state.flameMagnet ? (state.customHex || null) : (state.customHexFlame || null),
-      neon_preset:   activeNeon ? state.neonPreset : null,
-      neon_color:    activeNeon ? state.neonColor : null,
-      neon_color_2:  activeNeon ? state.neonColor2 : null,
+      orig_name:       orig.Name,
+      target_name:     target.Name,
+      pkg_dir:         pkgDir,
+      hex_color:       activeInfiniumBlack ? null : (state.customHex || null),
+      rgb_intensity:   state.intensity,
+      hex_color_flame: activeInfiniumBlack ? null : (state.flameMagnet ? (state.customHex || null) : (state.customHexFlame || null)),
+      neon_preset:     activeNeon ? state.neonPreset : null,
+      neon_color:      activeNeon ? state.neonColor : null,
+      neon_color_2:    activeNeon ? state.neonColor2 : null,
+      infinium_black:  activeInfiniumBlack,
     };
     const res = await api.swap(payload);
     logLines(res.logs || []);
@@ -946,17 +998,19 @@ async function saveCurrentCombo(name) {
   }
   const isBodyCombo = (state.target.selected && state.target.selected.Slot === "Body");
   const activeNeon = isBodyCombo && state.neonPreset && state.neonPreset !== "off";
+  const activeInfiniumBlack = isInfiniumTarget(state.target.selected) && !!state.infiniumBlack;
   const swapEntry = {
     orig_name:   state.orig.selected.Name,
     target_name: state.target.selected.Name,
     slot:        state.orig.selected.Slot || "?",
-    hex_color:   state.customHex,
+    hex_color:   activeInfiniumBlack ? null : state.customHex,
     intensity:   state.intensity,
-    hex_color_flame: state.flameMagnet ? null : state.customHexFlame,
+    hex_color_flame: activeInfiniumBlack ? null : (state.flameMagnet ? null : state.customHexFlame),
     magnet:      state.flameMagnet,
     neon_preset: activeNeon ? state.neonPreset : "off",
     neon_color:  activeNeon ? state.neonColor : null,
     neon_color_2: activeNeon ? state.neonColor2 : null,
+    infinium_black: activeInfiniumBlack,
   };
   state.combos.push({ name, swaps: [swapEntry] });
   state.config.combos = state.combos;
@@ -974,16 +1028,18 @@ async function applyCombo(combo) {
   for (const sw of (combo.swaps || [])) {
     logLine(`▶ Aplicando: ${sw.orig_name} ← ${sw.target_name}`);
     try {
+      const swInfiniumBlack = !!sw.infinium_black;
       const res = await api.swap({
         orig_name:     sw.orig_name,
         target_name:   sw.target_name,
         pkg_dir:       pkgDir,
-        hex_color:     sw.hex_color || null,
+        hex_color:     swInfiniumBlack ? null : (sw.hex_color || null),
         rgb_intensity: sw.intensity || 1.0,
-        hex_color_flame: sw.magnet ? (sw.hex_color || null) : (sw.hex_color_flame || null),
+        hex_color_flame: swInfiniumBlack ? null : (sw.magnet ? (sw.hex_color || null) : (sw.hex_color_flame || null)),
         neon_preset:   (sw.neon_preset && sw.neon_preset !== "off") ? sw.neon_preset : null,
         neon_color:    sw.neon_color || null,
         neon_color_2:  sw.neon_color_2 || null,
+        infinium_black: swInfiniumBlack,
       });
       logLines(res.logs || []);
       if (!res.ok) {
@@ -1382,6 +1438,770 @@ function switchTab(tab) {
   if (tab === "backups") loadBackups();
   if (tab === "combos") renderCombos();
   if (tab === "validator") loadValidator();
+  if (tab === "custom-decal") {
+    loadCustomDecalTab();
+  } else if (cdViewer3D) {
+    cdViewer3D.setVisible(false);
+  }
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+// 13.2 CUSTOM DECAL TAB
+// ═══════════════════════════════════════════════════════════════
+const cdState = {
+  templates: [],
+  templateId: "octane",
+  diffusePath: null,
+  decalImgUrl: null,
+  maskPath: null,
+  logoPath: null,
+  _logoRev: 0,
+  thumbPath: null,
+  libItems: [],
+  libFilter: "all",
+  activeLibId: null,
+  previewMode: "3d",     // "3d" | "2d"
+  uvGuide: "wireframe",  // "wireframe" | "diffuse" | "uv_blueprint" | "none"
+  loaded: false,
+};
+
+let cdViewer3D = null;
+
+const cdUvView = {
+  scale: 1,
+  tx: 0,
+  ty: 0,
+  dragging: false,
+  lastX: 0,
+  lastY: 0,
+};
+
+function cdUpdate3DBadge() {
+  const badge = document.getElementById("cd-3d-car-badge");
+  if (!badge) return;
+  const tpl = cdState.templates.find(x => x.id === cdState.templateId);
+  const carName = tpl?.label || (cdState.templateId.charAt(0).toUpperCase() + cdState.templateId.slice(1));
+  const finishVal = document.getElementById("cd-finish-select")?.value || "matte";
+  const finishLabel = finishVal === "metallic"
+    ? t("cd_finish_badge_metallic", "Metálico")
+    : finishVal === "custom"
+      ? t("cd_finish_badge_custom", "Máscara Custom")
+      : t("cd_finish_badge_matte", "Pintado");
+  const hasLogo = Boolean(cdState.templateId === "universal" && cdState.logoPath);
+  badge.textContent = `${carName} • ${finishLabel}${hasLogo ? " • Logo" : ""}`;
+}
+
+function cdEnsure3DViewer() {
+  if (cdViewer3D) return cdViewer3D;
+  const canvas = document.getElementById("cd-3d-canvas");
+  if (!canvas || typeof window.DecalCarViewer3D !== "function") return null;
+
+  cdViewer3D = new window.DecalCarViewer3D(canvas, {
+    onLoadingChange(loading) {
+      const el = document.getElementById("cd-3d-loading");
+      if (el) el.style.display = loading ? "flex" : "none";
+    },
+    onError(msg) {
+      const box = document.getElementById("cd-3d-error");
+      const txt = document.getElementById("cd-3d-error-msg");
+      if (box) box.style.display = msg ? "flex" : "none";
+      if (txt && msg) txt.textContent = msg;
+    },
+    onViewChange(presetName) {
+      document.querySelectorAll("#cd-3d-views .cd-hud-btn").forEach((b) => {
+        b.classList.toggle("active", Boolean(presetName) && b.dataset.view === presetName);
+      });
+    },
+    onAutoRotateChange(enabled) {
+      const btn = document.getElementById("cd-3d-autorotate");
+      if (btn) btn.classList.toggle("active", Boolean(enabled));
+    },
+  });
+
+  cdSync3DFinish();
+  if (cdState.decalImgUrl) {
+    cdViewer3D.setDecalTexture(cdState.decalImgUrl);
+  }
+  cdSync3DLogo();
+  return cdViewer3D;
+}
+
+function cdSync3DLogo() {
+  const logoUrl = (cdState.templateId === "universal" && cdState.logoPath)
+    ? `/api/custom-decal/local-image?path=${encodeURIComponent(cdState.logoPath)}&t=${cdState._logoRev || 1}`
+    : null;
+  cdViewer3D?.setLogoTexture(logoUrl);
+  cdUpdate3DBadge();
+}
+
+function cdSync3DFinish() {
+  const finishVal = document.getElementById("cd-finish-select")?.value || "matte";
+  cdViewer3D?.setFinish(finishVal === "metallic" ? "metallic" : "matte");
+  cdUpdate3DBadge();
+}
+
+function cdSync3DCar() {
+  const viewer = cdEnsure3DViewer();
+  cdUpdate3DBadge();
+  if (!viewer) return;
+  viewer.setVisible(state.activeTab === "custom-decal" && cdState.previewMode === "3d");
+  if (state.config?.pkg_dir) {
+    viewer.loadCar(cdState.templateId, state.config.pkg_dir);
+  } else {
+    const box = document.getElementById("cd-3d-error");
+    const txt = document.getElementById("cd-3d-error-msg");
+    if (box) box.style.display = "flex";
+    if (txt) txt.textContent = t("folder_placeholder", "Selecione a pasta CookedPCConsole...");
+  }
+}
+
+function cdSetPreviewMode(mode) {
+  cdState.previewMode = mode === "2d" ? "2d" : "3d";
+  const is3D = cdState.previewMode === "3d";
+
+  document.getElementById("cd-mode-3d")?.classList.toggle("active", is3D);
+  document.getElementById("cd-mode-2d")?.classList.toggle("active", !is3D);
+
+  const stage3d = document.getElementById("cd-stage-3d");
+  const stage2d = document.getElementById("cd-stage-2d");
+  const tb3d = document.getElementById("cd-toolbar-3d");
+  const tb2d = document.getElementById("cd-toolbar-2d");
+
+  if (stage3d) stage3d.style.display = is3D ? "block" : "none";
+  if (stage2d) stage2d.style.display = is3D ? "none" : "flex";
+  if (tb3d) tb3d.style.display = is3D ? "flex" : "none";
+  if (tb2d) tb2d.style.display = is3D ? "none" : "flex";
+
+  if (is3D) {
+    cdSync3DCar();
+  } else {
+    cdViewer3D?.setVisible(false);
+    cdRefreshUvOverlay();
+    cdApplyUvTransform();
+  }
+}
+
+function cdApplyUvTransform() {
+  const frame = document.getElementById("cd-uv-square-frame");
+  const layer = document.getElementById("cd-uv-panzoom");
+  const badge = document.getElementById("cd-uv-zoom-badge");
+  if (!frame || !layer) return;
+
+  const rect = frame.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    const minTx = rect.width * (1 - cdUvView.scale);
+    const minTy = rect.height * (1 - cdUvView.scale);
+    cdUvView.tx = Math.min(0, Math.max(minTx, cdUvView.tx));
+    cdUvView.ty = Math.min(0, Math.max(minTy, cdUvView.ty));
+  }
+  if (cdUvView.scale <= 1.001) {
+    cdUvView.scale = 1;
+    cdUvView.tx = 0;
+    cdUvView.ty = 0;
+  }
+  layer.style.transform = `translate(${cdUvView.tx.toFixed(1)}px, ${cdUvView.ty.toFixed(1)}px) scale(${cdUvView.scale.toFixed(3)})`;
+  if (badge) badge.textContent = `${Math.round(cdUvView.scale * 100)}%`;
+}
+
+function cdResetUvTransform() {
+  cdUvView.scale = 1;
+  cdUvView.tx = 0;
+  cdUvView.ty = 0;
+  cdApplyUvTransform();
+}
+
+function cdSetStatus(msg, cls = "") {
+  const el = document.getElementById("cd-status-line");
+  if (!el) return;
+  el.textContent = msg;
+  el.className = `cd-status-line${cls ? " " + cls : ""}`;
+}
+
+function cdLog(msg, type = "info") {
+  const c = document.getElementById("cd-console-lines");
+  if (c) {
+    const el = document.createElement("span");
+    el.className = `console-line ${type}`;
+    el.textContent = msg;
+    c.appendChild(el);
+    c.scrollTop = c.scrollHeight;
+  }
+  if (type === "error") cdSetStatus(msg, "err");
+  else if (type === "success") cdSetStatus(msg, "ok");
+  else if (type === "info") cdSetStatus(msg, "");
+}
+
+function cdUpdateApplyState() {
+  const btn = document.getElementById("cd-btn-apply");
+  const targetSel = document.getElementById("cd-target-select");
+  const tpl = cdState.templates.find(x => x.id === cdState.templateId);
+  const ok = Boolean(cdState.diffusePath && targetSel?.value && tpl?.available && state.config?.pkg_dir);
+  if (btn) btn.disabled = !ok;
+  const saveBtn = document.getElementById("cd-btn-save-lib");
+  if (saveBtn) saveBtn.disabled = !cdState.diffusePath;
+  const footer = document.getElementById("cd-preview-footer");
+  if (footer) {
+    const tLabel = tpl?.label || cdState.templateId;
+    const dName = cdState.diffusePath ? cdState.diffusePath.split(/[\\/]/).pop() : "";
+    footer.textContent = dName ? `${tLabel} • ${dName}` : `Template: ${tLabel}`;
+  }
+}
+
+const _CAR_SHORT = { universal: "UNI", octane: "OCT", fennec: "FEN", dominus: "DOM" };
+
+function cdSyncLogoRow() {
+  const row = document.getElementById("cd-logo-row");
+  if (row) row.style.display = cdState.templateId === "universal" ? "flex" : "none";
+}
+
+function cdRenderLibrary() {
+  const grid = document.getElementById("cd-lib-grid");
+  if (!grid) return;
+  const filtered = cdState.libFilter === "all"
+    ? cdState.libItems
+    : cdState.libItems.filter(it => it.template_id === cdState.libFilter);
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="cd-lib-empty">${t("cd_lib_empty", "Nenhum decal salvo ainda. Importe um pack AlphaConsole (.zip / pasta) ou imagem!")}</div>`;
+    return;
+  }
+  grid.innerHTML = "";
+  for (const it of filtered) {
+    const card = document.createElement("div");
+    card.className = `cd-lib-card${cdState.activeLibId === it.id ? " active" : ""}`;
+    card.title = `${it.name} (${it.width}×${it.height}${it.has_mask ? " + Mask" : ""}${it.has_logo ? " + Logo" : ""})`;
+    card.innerHTML = `
+      <span class="cd-lib-card-badge">${_CAR_SHORT[it.template_id] || it.template_id.toUpperCase()}</span>
+      ${it.has_logo ? '<span class="cd-lib-logo-badge">LOGO</span>' : ""}
+      <button class="cd-lib-card-del" title="Remover">✕</button>
+      <img src="/api/custom-decal/library/${encodeURIComponent(it.id)}/asset/thumb" alt="" loading="lazy" />
+      <div class="cd-lib-card-name"></div>
+    `;
+    card.querySelector(".cd-lib-card-name").textContent = it.name;
+    card.querySelector(".cd-lib-card-del").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try {
+        await api.customDecalLibraryDelete(it.id);
+        if (cdState.activeLibId === it.id) cdState.activeLibId = null;
+        await cdLoadLibrary();
+        cdLog(`🗑️ Removido da biblioteca: ${it.name}`, "info");
+      } catch (err) {
+        cdLog(`❌ ${err.message}`, "error");
+      }
+    });
+    card.addEventListener("click", () => cdSelectLibraryItem(it));
+    grid.appendChild(card);
+  }
+}
+
+async function cdLoadLibrary() {
+  try {
+    const res = await api.customDecalLibrary();
+    if (!res.ok) throw new Error(res.error || "Falha ao carregar biblioteca");
+    cdState.libItems = res.items || [];
+    cdRenderLibrary();
+  } catch (err) {
+    cdLog(`❌ ${err.message}`, "error");
+  }
+}
+
+function cdSelectLibraryItem(it) {
+  if (!it) return;
+  cdState.activeLibId = it.id;
+  if (it.template_id && cdState.templateId !== it.template_id) {
+    cdState.templateId = it.template_id;
+    const tplSel = document.getElementById("cd-template-select");
+    if (tplSel) tplSel.value = it.template_id;
+    cdPopulateTargets();
+    cdRefreshUvOverlay();
+    cdSync3DCar();
+  }
+  cdSetDiffuseFile(it.diffuse_path);
+  const finishSel = document.getElementById("cd-finish-select");
+  const maskRow = document.getElementById("cd-mask-row");
+  const maskLbl = document.getElementById("cd-mask-name");
+  if (it.has_mask && it.mask_path) {
+    cdState.maskPath = it.mask_path;
+    if (finishSel) finishSel.value = "custom";
+    if (maskRow) maskRow.style.display = "flex";
+    if (maskLbl) maskLbl.textContent = "mask.png (biblioteca)";
+  } else {
+    cdState.maskPath = null;
+    if (finishSel) finishSel.value = it.finish_preset || "matte";
+    if (maskRow) maskRow.style.display = "none";
+  }
+  const logoLbl = document.getElementById("cd-logo-name");
+  if (it.has_logo && it.logo_path) {
+    cdState.logoPath = it.logo_path;
+    cdState._logoRev = Date.now();
+    if (logoLbl) logoLbl.textContent = "logo.png (biblioteca)";
+  } else {
+    cdState.logoPath = null;
+    cdState._logoRev = Date.now();
+    if (logoLbl) logoLbl.textContent = t("cd_no_file", "Nenhuma selecionada");
+  }
+  cdSyncLogoRow();
+  cdSync3DLogo();
+  cdSync3DFinish();
+  cdRenderLibrary();
+  const logoNote = (it.has_logo && it.logo_path) ? " • Logo do capô incluída" : "";
+  cdLog(`Pronto para aplicar: ${it.name} (${it.template_id})${logoNote}`, "info");
+}
+
+async function cdImportPathToLibrary(sourcePath, extra = {}) {
+  if (!sourcePath) return;
+  try {
+    cdLog(`Importando ${sourcePath.split(/[\\/]/).pop()}...`, "info");
+    const res = await api.customDecalLibraryImport({ source_path: sourcePath, ...extra });
+    if (!res.ok) throw new Error(res.error || "Falha ao importar");
+    await cdLoadLibrary();
+    if (res.imported?.length) cdSelectLibraryItem(res.imported[0]);
+    cdLog(`✅ ${res.count} decal(is) salvo(s) fora do jogo e carregado(s)!`, "success");
+    toast(`${res.count} decal(is) importado(s)!`, "success");
+  } catch (err) {
+    cdLog(`❌ ${err.message}`, "error");
+    toast(err.message, "error");
+  }
+}
+
+function cdRefreshUvOverlay() {
+  const overlay = document.getElementById("cd-uv-overlay-img");
+  const slider = document.getElementById("cd-uv-opacity");
+  if (!overlay) return;
+  const pkgDir = state.config?.pkg_dir;
+  const guide = cdState.uvGuide || "wireframe";
+  const show = Boolean(guide !== "none" && pkgDir);
+  overlay.style.display = show ? "block" : "none";
+  if (slider) slider.disabled = guide === "none";
+  overlay.style.opacity = slider?.value || "0.75";
+  if (show) {
+    const qs = new URLSearchParams({
+      pkg_dir: pkgDir,
+      template_id: cdState.templateId,
+      kind: guide,
+      size: "1024",
+    });
+    const nextUrl = `/api/custom-decal/uv-preview?${qs.toString()}`;
+    if (overlay.getAttribute("data-src") !== nextUrl) {
+      overlay.setAttribute("data-src", nextUrl);
+      overlay.src = nextUrl;
+    }
+  }
+}
+
+function cdPopulateTargets() {
+  const sel = document.getElementById("cd-target-select");
+  if (!sel) return;
+  const tpl = cdState.templates.find(x => x.id === cdState.templateId);
+  sel.innerHTML = "";
+  if (!tpl || !tpl.target_decals?.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = tpl && !tpl.available
+      ? `Template ${tpl.template_pkg}_SF.upk não encontrado`
+      : "Nenhum decal encontrado";
+    sel.appendChild(opt);
+    cdUpdateApplyState();
+    return;
+  }
+  for (const d of tpl.target_decals) {
+    const opt = document.createElement("option");
+    opt.value = d.name;
+    opt.textContent = d.label + (d.has_thumb ? "" : " (sem miniatura)");
+    sel.appendChild(opt);
+  }
+  cdUpdateApplyState();
+}
+
+async function loadCustomDecalTab(force = false) {
+  if (cdState.loaded && !force) {
+    cdRefreshUvOverlay();
+    if (cdState.previewMode === "3d") cdSync3DCar();
+    return;
+  }
+  try {
+    const res = await api.customDecalTemplates(state.config?.pkg_dir);
+    if (!res.ok) throw new Error(res.error || "Falha ao carregar templates");
+    cdState.templates = res.templates || [];
+    const tplSel = document.getElementById("cd-template-select");
+    if (tplSel) {
+      tplSel.innerHTML = "";
+      for (const tpl of cdState.templates) {
+        const opt = document.createElement("option");
+        opt.value = tpl.id;
+        opt.textContent = `${tpl.label}${tpl.available ? "" : " (indisponível)"}`;
+        tplSel.appendChild(opt);
+      }
+      if (!cdState.templates.some(x => x.id === cdState.templateId) && cdState.templates.length) {
+        cdState.templateId = cdState.templates[0].id;
+      }
+      tplSel.value = cdState.templateId;
+    }
+    cdPopulateTargets();
+    cdSyncLogoRow();
+    cdRefreshUvOverlay();
+    cdSetPreviewMode(cdState.previewMode);
+    await cdLoadLibrary();
+    cdState.loaded = true;
+  } catch (err) {
+    cdLog(`❌ ${err.message}`, "error");
+  }
+}
+
+function cdSetDiffuseFile(filePath) {
+  if (!filePath) return;
+  cdState.diffusePath = filePath;
+  const base = filePath.split(/[\\/]/).pop();
+  const lbl = document.getElementById("cd-diffuse-name");
+  if (lbl) lbl.textContent = base;
+  const imgUrl = `/api/custom-decal/local-image?path=${encodeURIComponent(filePath)}&t=${Date.now()}`;
+  cdState.decalImgUrl = imgUrl;
+
+  const img = document.getElementById("cd-preview-img");
+  const hint = document.getElementById("cd-drop-hint");
+  const empty3d = document.getElementById("cd-3d-empty-pill");
+  if (img) {
+    img.src = imgUrl;
+    img.style.display = "block";
+  }
+  if (hint) hint.style.display = "none";
+  if (empty3d) empty3d.style.display = "none";
+
+  cdEnsure3DViewer()?.setDecalTexture(imgUrl);
+  cdUpdateApplyState();
+}
+
+function initCustomDecalBindings() {
+  const tplSel = document.getElementById("cd-template-select");
+  if (tplSel) {
+    tplSel.addEventListener("change", () => {
+      cdState.templateId = tplSel.value;
+      cdPopulateTargets();
+      cdSyncLogoRow();
+      cdSync3DLogo();
+      cdRefreshUvOverlay();
+      cdSync3DCar();
+    });
+  }
+
+  // Segmented 3D / 2D preview mode switch
+  document.getElementById("cd-mode-3d")?.addEventListener("click", () => cdSetPreviewMode("3d"));
+  document.getElementById("cd-mode-2d")?.addEventListener("click", () => cdSetPreviewMode("2d"));
+
+  // 3D Camera preset buttons + auto-rotate toggle
+  document.querySelectorAll("#cd-3d-views .cd-hud-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const view = btn.dataset.view || "hero";
+      cdEnsure3DViewer()?.setView(view);
+    });
+  });
+  document.getElementById("cd-3d-autorotate")?.addEventListener("click", () => {
+    cdEnsure3DViewer()?.toggleAutoRotate();
+  });
+
+  // 2D UV guide pills
+  document.querySelectorAll("#cd-guide-pills .cd-guide-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      document.querySelectorAll("#cd-guide-pills .cd-guide-pill").forEach(p => p.classList.remove("active"));
+      pill.classList.add("active");
+      cdState.uvGuide = pill.dataset.kind || "wireframe";
+      cdRefreshUvOverlay();
+    });
+  });
+
+  // 2D UV pan & zoom interactions
+  const uvFrame = document.getElementById("cd-uv-square-frame");
+  if (uvFrame) {
+    uvFrame.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const rect = uvFrame.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextScale = Math.max(1, Math.min(6, cdUvView.scale * factor));
+      const ratio = nextScale / cdUvView.scale;
+      cdUvView.tx = mx - (mx - cdUvView.tx) * ratio;
+      cdUvView.ty = my - (my - cdUvView.ty) * ratio;
+      cdUvView.scale = nextScale;
+      cdApplyUvTransform();
+    }, { passive: false });
+
+    uvFrame.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest(".cd-uv-mini-hud")) return;
+      cdUvView.dragging = true;
+      cdUvView.lastX = e.clientX;
+      cdUvView.lastY = e.clientY;
+      uvFrame.setPointerCapture?.(e.pointerId);
+      uvFrame.classList.add("dragging");
+    });
+
+    uvFrame.addEventListener("pointermove", (e) => {
+      if (!cdUvView.dragging) return;
+      const dx = e.clientX - cdUvView.lastX;
+      const dy = e.clientY - cdUvView.lastY;
+      cdUvView.lastX = e.clientX;
+      cdUvView.lastY = e.clientY;
+      if (cdUvView.scale > 1) {
+        cdUvView.tx += dx;
+        cdUvView.ty += dy;
+        cdApplyUvTransform();
+      }
+    });
+
+    const endUvDrag = (e) => {
+      if (!cdUvView.dragging) return;
+      cdUvView.dragging = false;
+      uvFrame.releasePointerCapture?.(e.pointerId);
+      uvFrame.classList.remove("dragging");
+    };
+    uvFrame.addEventListener("pointerup", endUvDrag);
+    uvFrame.addEventListener("pointercancel", endUvDrag);
+    uvFrame.addEventListener("dblclick", (e) => {
+      if (e.target.closest(".cd-uv-mini-hud")) return;
+      cdResetUvTransform();
+    });
+  }
+  document.getElementById("cd-uv-reset-btn")?.addEventListener("click", cdResetUvTransform);
+
+  const targetSel = document.getElementById("cd-target-select");
+  if (targetSel) targetSel.addEventListener("change", cdUpdateApplyState);
+
+  const btnDiff = document.getElementById("cd-btn-pick-diffuse");
+  if (btnDiff) {
+    btnDiff.addEventListener("click", async () => {
+      const p = await window.electronAPI?.openImageDialog?.("Escolher imagem do decal");
+      if (p) cdSetDiffuseFile(p);
+    });
+  }
+
+  const dropZone = document.getElementById("cd-drop-zone");
+  if (dropZone) {
+    let dragDepth = 0;
+    dropZone.addEventListener("dragenter", (e) => {
+      e.preventDefault();
+      dragDepth++;
+      dropZone.classList.add("dragover");
+    });
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+    dropZone.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropZone.classList.remove("dragover");
+    });
+    dropZone.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dropZone.classList.remove("dragover");
+      const f = e.dataTransfer?.files?.[0];
+      if (!f?.path) return;
+      if (f.path.toLowerCase().endsWith(".zip")) {
+        await cdImportPathToLibrary(f.path);
+      } else {
+        cdSetDiffuseFile(f.path);
+        cdLog(`Imagem carregada: ${f.path.split(/[\\/]/).pop()}`, "info");
+      }
+    });
+  }
+
+  const finishSel = document.getElementById("cd-finish-select");
+  const maskRow = document.getElementById("cd-mask-row");
+  if (finishSel && maskRow) {
+    finishSel.addEventListener("change", () => {
+      maskRow.style.display = finishSel.value === "custom" ? "flex" : "none";
+      cdSync3DFinish();
+    });
+  }
+  const btnMask = document.getElementById("cd-btn-pick-mask");
+  if (btnMask) {
+    btnMask.addEventListener("click", async () => {
+      const p = await window.electronAPI?.openImageDialog?.("Escolher máscara PNG");
+      if (p) {
+        cdState.maskPath = p;
+        const lbl = document.getElementById("cd-mask-name");
+        if (lbl) lbl.textContent = p.split(/[\\/]/).pop();
+      }
+    });
+  }
+
+  const btnLogo = document.getElementById("cd-btn-pick-logo");
+  if (btnLogo) {
+    btnLogo.addEventListener("click", async () => {
+      const p = await window.electronAPI?.openImageDialog?.("Escolher logo do capô (TrimSheet PNG)");
+      if (p) {
+        cdState.logoPath = p;
+        cdState._logoRev = Date.now();
+        const lbl = document.getElementById("cd-logo-name");
+        if (lbl) lbl.textContent = p.split(/[\\/]/).pop();
+        cdSync3DLogo();
+      }
+    });
+  }
+  const btnClearLogo = document.getElementById("cd-btn-clear-logo");
+  if (btnClearLogo) {
+    btnClearLogo.addEventListener("click", () => {
+      cdState.logoPath = null;
+      cdState._logoRev = Date.now();
+      const lbl = document.getElementById("cd-logo-name");
+      if (lbl) lbl.textContent = t("cd_no_file", "Nenhuma selecionada");
+      cdSync3DLogo();
+    });
+  }
+
+  const thumbSel = document.getElementById("cd-thumb-select");
+  const thumbRow = document.getElementById("cd-thumb-row");
+  if (thumbSel && thumbRow) {
+    thumbSel.addEventListener("change", () => {
+      thumbRow.style.display = thumbSel.value === "custom" ? "flex" : "none";
+    });
+  }
+  const btnThumb = document.getElementById("cd-btn-pick-thumb");
+  if (btnThumb) {
+    btnThumb.addEventListener("click", async () => {
+      const p = await window.electronAPI?.openImageDialog?.("Escolher miniatura PNG");
+      if (p) {
+        cdState.thumbPath = p;
+        const lbl = document.getElementById("cd-thumb-name");
+        if (lbl) lbl.textContent = p.split(/[\\/]/).pop();
+      }
+    });
+  }
+
+  const uvOpacity = document.getElementById("cd-uv-opacity");
+  if (uvOpacity) {
+    uvOpacity.addEventListener("input", () => {
+      const overlay = document.getElementById("cd-uv-overlay-img");
+      if (overlay) overlay.style.opacity = uvOpacity.value;
+    });
+  }
+
+  const btnExport = document.getElementById("cd-btn-export-uv");
+  if (btnExport) {
+    btnExport.addEventListener("click", async () => {
+      if (!state.config?.pkg_dir) {
+        toast("Configure a pasta CookedPCConsole primeiro.", "error");
+        return;
+      }
+      const exportKind = (cdState.uvGuide === "wireframe" || cdState.uvGuide === "uv_blueprint")
+        ? cdState.uvGuide
+        : "diffuse";
+      const outPath = await window.electronAPI?.saveImageDialog?.(`uv_${cdState.templateId}_${exportKind}_2048.png`);
+      if (!outPath) return;
+      try {
+        cdLog(`📥 Exportando UV ${cdState.templateId} (${exportKind}, 2048×2048)...`, "info");
+        const res = await api.customDecalExportUv({
+          pkg_dir: state.config.pkg_dir,
+          template_id: cdState.templateId,
+          kind: exportKind,
+          out_path: outPath,
+          size: 2048,
+        });
+        if (!res.ok) throw new Error(res.error || "Falha ao exportar UV");
+        cdLog(`✅ Template UV salvo em: ${res.out_path}`, "success");
+        toast("Template UV exportado!", "success");
+      } catch (err) {
+        cdLog(`❌ ${err.message}`, "error");
+        toast(err.message, "error");
+      }
+    });
+  }
+
+  const btnClear = document.getElementById("cd-btn-clear-console");
+  if (btnClear) {
+    btnClear.addEventListener("click", () => {
+      const c = document.getElementById("cd-console-lines");
+      if (c) c.innerHTML = `<span class="console-line muted">${t("console_ready", "Pronto.")}</span>`;
+    });
+  }
+
+  const btnSaveLib = document.getElementById("cd-btn-save-lib");
+  if (btnSaveLib) {
+    btnSaveLib.addEventListener("click", async () => {
+      if (!cdState.diffusePath) return;
+      const finishVal = document.getElementById("cd-finish-select")?.value || "matte";
+      await cdImportPathToLibrary(cdState.diffusePath, {
+        template_id: cdState.templateId,
+        mask_path: finishVal === "custom" ? cdState.maskPath : null,
+        logo_path: cdState.templateId === "universal" ? cdState.logoPath : null,
+        finish_preset: finishVal === "custom" ? "matte" : finishVal,
+      });
+    });
+  }
+
+  const btnImportZip = document.getElementById("cd-btn-import-zip");
+  if (btnImportZip) {
+    btnImportZip.addEventListener("click", async () => {
+      const p = await window.electronAPI?.openDecalPackDialog?.();
+      if (p) await cdImportPathToLibrary(p);
+    });
+  }
+
+  const btnImportFolder = document.getElementById("cd-btn-import-folder");
+  if (btnImportFolder) {
+    btnImportFolder.addEventListener("click", async () => {
+      const p = await window.electronAPI?.openDecalFolderDialog?.();
+      if (p) await cdImportPathToLibrary(p);
+    });
+  }
+
+  const btnBrowseVgm = document.getElementById("cd-btn-browse-vgm");
+  if (btnBrowseVgm) {
+    btnBrowseVgm.addEventListener("click", () => {
+      window.electronAPI?.openExternal?.("https://videogamemods.com/rocketleague/mods/?category=decals");
+    });
+  }
+
+  document.querySelectorAll(".cd-filter-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      document.querySelectorAll(".cd-filter-pill").forEach(x => x.classList.remove("active"));
+      pill.classList.add("active");
+      cdState.libFilter = pill.dataset.filter || "all";
+      cdRenderLibrary();
+    });
+  });
+
+  const btnApply = document.getElementById("cd-btn-apply");
+  if (btnApply) {
+    btnApply.addEventListener("click", async () => {
+      const origName = document.getElementById("cd-target-select")?.value;
+      const finishVal = document.getElementById("cd-finish-select")?.value || "matte";
+      const thumbMode = document.getElementById("cd-thumb-select")?.value || "auto";
+      const resolution = parseInt(document.getElementById("cd-res-select")?.value || "2048", 10);
+      if (!origName || !cdState.diffusePath) return;
+      btnApply.disabled = true;
+      const origText = btnApply.textContent;
+      btnApply.textContent = t("cd_applying", "⏳ Injetando decal...");
+      cdLog("────────────────────────────────", "muted");
+      try {
+        const res = await api.customDecalApply({
+          pkg_dir: state.config.pkg_dir,
+          orig_name: origName,
+          template_id: cdState.templateId,
+          diffuse_path: cdState.diffusePath,
+          mask_path: finishVal === "custom" ? cdState.maskPath : null,
+          logo_path: cdState.templateId === "universal" ? cdState.logoPath : null,
+          finish_preset: finishVal === "custom" ? "matte" : finishVal,
+          thumb_mode: thumbMode,
+          thumb_path: thumbMode === "custom" ? cdState.thumbPath : null,
+          resolution,
+        });
+        for (const line of (res.logs || [])) {
+          const tp = line.includes("❌") ? "error" : (line.includes("[warn]") ? "warn" : (line.includes("[done]") ? "success" : "info"));
+          cdLog(line, tp);
+        }
+        toast(t("cd_success_toast", "Decal personalizado aplicado com segurança!"), "success");
+      } catch (err) {
+        for (const line of (err.logs || [])) cdLog(line, "error");
+        if (!err.logs?.length) cdLog(`❌ ${err.message}`, "error");
+        toast(err.message, "error");
+      } finally {
+        btnApply.textContent = origText;
+        cdUpdateApplyState();
+      }
+    });
+  }
 }
 
 
@@ -1606,6 +2426,8 @@ async function setPlatform(platform) {
 
   // Persist both active_platform and pkg_dir
   await api.saveConfig({ active_platform: platform, pkg_dir: dir, [dirKey]: dir });
+  cdState.loaded = false;
+  if (state.activeTab === "custom-decal") loadCustomDecalTab(true);
 
   // Update folder display
   const folderInput = document.getElementById("folder-display");
@@ -1639,6 +2461,8 @@ function setFolder(path) {
   const dirKey = pkgDirKey(state.config.active_platform || "epic");
   state.config[dirKey] = path;
   api.saveConfig({ pkg_dir: path, [dirKey]: path });
+  cdState.loaded = false;
+  if (state.activeTab === "custom-decal") loadCustomDecalTab(true);
   updateSwapBtn();
 }
 
@@ -1837,16 +2661,34 @@ async function init() {
   nativePicker.addEventListener("input", (e) => updateColorUI(e.target.value));
 
   document.getElementById("btn-select-color").addEventListener("click", () => {
+    if (state.infiniumBlack && isInfiniumTarget(state.target.selected)) return;
     nativePicker.value = state.customHex || "#ff0000";
     nativePicker.click();
   });
   document.getElementById("color-swatch").addEventListener("click", () => {
+    if (state.infiniumBlack && isInfiniumTarget(state.target.selected)) return;
     if (state.customHex) {
       nativePicker.value = state.customHex;
       nativePicker.click();
     }
   });
-  document.getElementById("btn-clear-color").addEventListener("click", () => updateColorUI(null));
+  document.getElementById("btn-clear-color").addEventListener("click", () => {
+    if (state.infiniumBlack && isInfiniumTarget(state.target.selected)) return;
+    updateColorUI(null);
+  });
+
+  // Classic BakkesMod / AlphaConsole Infinium Black toggle
+  const infiniumBlackCheckbox = document.getElementById("infinium-black-checkbox");
+  if (infiniumBlackCheckbox) {
+    infiniumBlackCheckbox.addEventListener("change", (e) => {
+      state.infiniumBlack = !!e.target.checked;
+      if (state.infiniumBlack) {
+        updateColorUI(null);
+      }
+      updateInfiniumBlackUI();
+    });
+  }
+  updateInfiniumBlackUI();
 
   // Flame color picker and magnet controls
   const flameMagnetCheckbox = document.getElementById("flame-magnet-checkbox");
@@ -1999,6 +2841,8 @@ async function init() {
       if (c) c.innerHTML = `<div class="console-line system">[UE3PackageLoader] Console limpo.</div>`;
     });
   }
+
+  initCustomDecalBindings();
 
   // Game status polling
   startGameStatusPolling();

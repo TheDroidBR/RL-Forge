@@ -22,7 +22,7 @@
   <div id="titlebar-logo">
     <span class="logo-rocket">🚀</span>
     <span class="logo-text">RL <strong>Forge</strong></span>
-    <span id="app-version" class="version-badge">v2.2.0</span>
+    <span id="app-version" class="version-badge">v2.3.0</span>
   </div>
 
   <!-- Platform toggle -->
@@ -122,6 +122,14 @@
     </svg>
     <span data-i18n="tab_validator">Validador</span>
   </button>
+  <button class="tab" data-tab="custom-decal">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+      <path d="M2 17l10 5 10-5"/>
+      <path d="M2 12l10 5 10-5"/>
+    </svg>
+    <span data-i18n="tab_custom_decal">Decal</span>
+  </button>
   <button class="tab" data-tab="credits">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
       <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
@@ -165,24 +173,42 @@
       <section id="center-col">
         <div class="center-inner">
 
+          <!-- Infinium Black (Classic BakkesMod / AlphaConsole) Section -->
+          <div class="center-section infinium-black-section" id="infinium-black-section" style="display:none;">
+            <div class="section-label" data-i18n="infinium_black_section_title">🕳️ INFINIUM BLACK</div>
+            <div class="infinium-black-badge" data-i18n="infinium_black_badge">BakkesMod / AlphaConsole</div>
+            <label class="infinium-toggle-row" for="infinium-black-checkbox">
+              <span class="infinium-toggle-left">
+                <img src="/api/images/infinium_black_thumb.png" class="infinium-black-thumb-img" alt="Infinium Black" />
+                <span class="infinium-toggle-text" data-i18n="infinium_black_toggle_label">Infinium Black Clássica</span>
+              </span>
+              <span class="infinium-switch">
+                <input type="checkbox" id="infinium-black-checkbox" />
+                <span class="infinium-slider"></span>
+              </span>
+            </label>
+            <div class="infinium-black-desc" data-i18n="infinium_black_desc">Centro preto absoluto com aro branco/prata. Desativa a pintura da roda para evitar conflitos.</div>
+          </div>
+
           <!-- Paint section -->
           <div class="center-section" id="paint-section">
             <div class="section-label" data-i18n="paint_section_title">🎨 PINTURA</div>
+            <div id="paint-locked-notice" class="paint-locked-notice" style="display:none;" data-i18n="paint_locked_infinium_black">🔒 Desativado no modo Infinium Black</div>
 
-            <!-- Color preview + picker -->
-            <div class="color-preview-row">
-              <div id="color-swatch" class="color-swatch" style="background:#555577;"></div>
-              <div class="color-info">
-                <span id="color-name-label" class="color-name">Nenhuma</span>
-                <span id="color-hex-label" class="color-hex">#555577</span>
+            <div id="paint-controls-wrapper" class="paint-controls-wrapper">
+              <!-- Color preview + picker -->
+              <div class="color-preview-row">
+                <div id="color-swatch" class="color-swatch" style="background:#555577;"></div>
+                <div class="color-info">
+                  <span id="color-name-label" class="color-name">Nenhuma</span>
+                  <span id="color-hex-label" class="color-hex">#555577</span>
+                </div>
               </div>
+
+              <input type="color" id="native-color-picker" style="display:none;" />
+              <button class="btn-center btn-select-color" id="btn-select-color" data-i18n="btn_select_color">Selecionar Cor</button>
+              <button class="btn-center btn-clear-color" id="btn-clear-color" data-i18n="btn_clear_color" style="display:none;">Limpar Cor</button>
             </div>
-
-            <input type="color" id="native-color-picker" style="display:none;" />
-            <button class="btn-center btn-select-color" id="btn-select-color" data-i18n="btn_select_color">Selecionar Cor</button>
-            <button class="btn-center btn-clear-color" id="btn-clear-color" data-i18n="btn_clear_color" style="display:none;">Limpar Cor</button>
-
-
           </div>
 
           <!-- Boost Flame Section -->
@@ -418,13 +444,238 @@
     </div>
   </div>
 
+  <!-- ── CUSTOM DECAL TAB ──────────────────────────────────────────────────── -->
+  <div id="tab-custom-decal" class="tab-panel">
+    <div class="cd-layout">
+      <div class="cd-controls">
+        <div class="cd-header">
+          <div class="cd-header-top">
+            <h2 class="panel-title" data-i18n="cd_title">Decal Personalizado</h2>
+            <span class="cd-safe-badge" data-i18n="cd_lib_safe_badge">🛡️ Fora da pasta do jogo (EAC-Safe)</span>
+          </div>
+          <p class="cd-subtitle" data-i18n="cd_subtitle">Escolha um decal da biblioteca (ou importe um .zip / .png) e aplique no seu carro.</p>
+        </div>
+
+        <!-- Step 1: Car + Target decal side by side -->
+        <div class="cd-step-card">
+          <div class="cd-step-title" data-i18n="cd_step1">1. CARRO &amp; DECAL DO JOGO PARA SUBSTITUIR</div>
+          <div class="cd-grid-car">
+            <div class="cd-field">
+              <label class="cd-label" for="cd-template-select" data-i18n="cd_car_label">Carro</label>
+              <select class="slot-select cd-select" id="cd-template-select">
+                <option value="octane">Octane</option>
+                <option value="fennec">Fennec</option>
+                <option value="dominus">Dominus</option>
+                <option value="universal" data-i18n="cd_car_universal">Universal (Todos os Carros)</option>
+              </select>
+            </div>
+            <div class="cd-field">
+              <label class="cd-label" for="cd-target-select" data-i18n="cd_target_label">Substituir Decal</label>
+              <select class="slot-select cd-select" id="cd-target-select"></select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: Library front-and-center -->
+        <div class="cd-step-card cd-step-lib">
+          <div class="cd-lib-header">
+            <span class="cd-step-title" data-i18n="cd_step2">2. ESCOLHA OU IMPORTE O DECAL PERSONALIZADO</span>
+            <div class="cd-lib-filters" id="cd-lib-filters">
+              <button class="cd-filter-pill active" data-filter="all" data-i18n="cd_lib_filter_all">Todos</button>
+              <button class="cd-filter-pill" data-filter="universal">Universal</button>
+              <button class="cd-filter-pill" data-filter="octane">Octane</button>
+              <button class="cd-filter-pill" data-filter="fennec">Fennec</button>
+              <button class="cd-filter-pill" data-filter="dominus">Dominus</button>
+            </div>
+          </div>
+
+          <div class="cd-lib-toolbar">
+            <button class="btn-primary cd-tool-btn" id="cd-btn-import-zip" data-i18n="cd_lib_import_zip">📥 Importar ZIP / PNG</button>
+            <button class="btn-outline cd-tool-btn" id="cd-btn-import-folder" data-i18n="cd_lib_import_folder">📁 Importar Pasta</button>
+            <button class="btn-outline cd-tool-btn" id="cd-btn-browse-vgm" data-i18n="cd_lib_browse_vgm">🌐 Baixar Decais</button>
+          </div>
+
+          <div class="cd-lib-grid" id="cd-lib-grid">
+            <div class="cd-lib-empty" data-i18n="cd_lib_empty">Biblioteca vazia. Clique em "Importar ZIP / PNG" ou "Baixar Decais" (VideoGameMods)!</div>
+          </div>
+        </div>
+
+        <!-- Step 3: Apply button + status -->
+        <div class="cd-actions">
+          <button class="btn-swap cd-apply-btn" id="cd-btn-apply" disabled data-i18n="cd_btn_apply">⚡ Aplicar Decal no Jogo</button>
+          <button class="btn-outline" id="cd-btn-save-lib" disabled data-i18n="cd_lib_save_current">💾 Salvar na Biblioteca</button>
+        </div>
+
+        <!-- Compact status line -->
+        <div class="cd-status-line" id="cd-status-line">Selecione ou importe um decal para começar.</div>
+
+        <!-- Collapsible advanced options -->
+        <details class="cd-advanced">
+          <summary data-i18n="cd_advanced_title">⚙️ Opções avançadas (acabamento, resolução, ícone, UV)</summary>
+          <div class="cd-advanced-body">
+            <div class="cd-field">
+              <label class="cd-label" data-i18n="cd_diffuse_label">Imagem Avulsa</label>
+              <div class="cd-file-row">
+                <button class="btn-tiny btn-outline cd-pick-btn" id="cd-btn-pick-diffuse" data-i18n="cd_choose_image">Escolher PNG/JPG...</button>
+                <span class="cd-file-name" id="cd-diffuse-name" data-i18n="cd_no_file">Nenhuma selecionada</span>
+              </div>
+            </div>
+
+            <div class="cd-field" id="cd-logo-row" style="display:none;">
+              <label class="cd-label" data-i18n="cd_logo_label">Logo do Capô (TrimSheet — Universal)</label>
+              <div class="cd-file-row">
+                <button class="btn-tiny btn-outline cd-pick-btn" id="cd-btn-pick-logo" data-i18n="cd_choose_image">Escolher PNG/JPG...</button>
+                <button class="btn-tiny btn-outline" id="cd-btn-clear-logo" data-i18n="cd_clear_logo">Limpar</button>
+                <span class="cd-file-name" id="cd-logo-name" data-i18n="cd_no_file">Nenhuma selecionada</span>
+              </div>
+            </div>
+
+            <div class="cd-grid-2">
+              <div class="cd-field">
+                <label class="cd-label" for="cd-finish-select" data-i18n="cd_finish_label">Acabamento / Máscara</label>
+                <select class="slot-select cd-select" id="cd-finish-select">
+                  <option value="matte" data-i18n="cd_finish_matte">Padrão Limpo (Pintado)</option>
+                  <option value="metallic" data-i18n="cd_finish_metallic">Metálico / Brilho</option>
+                  <option value="custom" data-i18n="cd_finish_custom">Máscara PNG Customizada...</option>
+                </select>
+                <div class="cd-file-row" id="cd-mask-row" style="display:none; margin-top:4px;">
+                  <button class="btn-tiny btn-outline" id="cd-btn-pick-mask" data-i18n="cd_choose_image">Escolher...</button>
+                  <span class="cd-file-name" id="cd-mask-name" data-i18n="cd_no_file">Nenhuma</span>
+                </div>
+              </div>
+
+              <div class="cd-field">
+                <label class="cd-label" for="cd-res-select" data-i18n="cd_res_label">Resolução</label>
+                <select class="slot-select cd-select" id="cd-res-select">
+                  <option value="2048" data-i18n="cd_res_2048">2048×2048 (HD)</option>
+                  <option value="1024" data-i18n="cd_res_1024">1024×1024 (Leve)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="cd-grid-2">
+              <div class="cd-field">
+                <label class="cd-label" for="cd-thumb-select" data-i18n="cd_thumb_label">Ícone no Inventário</label>
+                <select class="slot-select cd-select" id="cd-thumb-select">
+                  <option value="auto" data-i18n="cd_thumb_auto">Automático (da imagem)</option>
+                  <option value="custom" data-i18n="cd_thumb_custom">Ícone PNG Customizado...</option>
+                  <option value="original" data-i18n="cd_thumb_keep">Manter ícone original</option>
+                </select>
+                <div class="cd-file-row" id="cd-thumb-row" style="display:none; margin-top:4px;">
+                  <button class="btn-tiny btn-outline" id="cd-btn-pick-thumb" data-i18n="cd_choose_image">Escolher...</button>
+                  <span class="cd-file-name" id="cd-thumb-name" data-i18n="cd_no_file">Nenhuma</span>
+                </div>
+              </div>
+              <div class="cd-field" style="justify-content:flex-end;">
+                <button class="btn-outline" id="cd-btn-export-uv" data-i18n="cd_btn_export_uv">📥 Exportar Template UV</button>
+              </div>
+            </div>
+
+            <div class="console-box cd-console">
+              <div class="console-header">
+                <span class="section-label" data-i18n="cd_console_title">💻 LOG DO DECAL</span>
+                <button class="btn-tiny" id="cd-btn-clear-console" data-i18n="btn_clear">Limpar</button>
+              </div>
+              <div class="console-lines" id="cd-console-lines">
+                <span class="console-line muted" data-i18n="console_ready">Pronto.</span>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="cd-preview-panel">
+        <!-- Top Preview Toolbar -->
+        <div class="cd-preview-toolbar">
+          <div class="cd-mode-switch" role="tablist" aria-label="Preview mode">
+            <button class="cd-mode-btn active" id="cd-mode-3d" data-mode="3d" data-i18n="cd_mode_3d">🚗 3D Carro</button>
+            <button class="cd-mode-btn" id="cd-mode-2d" data-mode="2d" data-i18n="cd_mode_2d">🗺️ Mapa UV 2D</button>
+          </div>
+
+          <!-- 3D status pill -->
+          <div class="cd-toolbar-3d" id="cd-toolbar-3d">
+            <span class="cd-3d-badge" id="cd-3d-car-badge">Octane • Pintado</span>
+          </div>
+
+          <!-- 2D UV guide selector & opacity -->
+          <div class="cd-toolbar-2d" id="cd-toolbar-2d" style="display:none;">
+            <div class="cd-guide-pills" id="cd-guide-pills">
+              <button class="cd-guide-pill active" data-kind="wireframe" data-i18n="cd_guide_wireframe">Wireframe</button>
+              <button class="cd-guide-pill" data-kind="diffuse" data-i18n="cd_guide_diffuse">Original</button>
+              <button class="cd-guide-pill" data-kind="uv_blueprint" data-i18n="cd_guide_blueprint">Blueprint</button>
+              <button class="cd-guide-pill" data-kind="none" data-i18n="cd_guide_none">Nenhum</button>
+            </div>
+            <input type="range" id="cd-uv-opacity" min="0.1" max="1" step="0.05" value="0.75" title="Opacidade da guia UV" />
+          </div>
+        </div>
+
+        <!-- Unified Preview Stage + Drag & Drop Zone -->
+        <div class="cd-preview-stage" id="cd-drop-zone">
+          <div class="cd-drag-overlay" id="cd-drag-overlay">
+            <div class="cd-drag-overlay-box" data-i18n="cd_drop_overlay_text">📥 Solte o PNG, JPG ou .zip do AlphaConsole aqui</div>
+          </div>
+
+          <!-- 3D Showroom Viewport (DEFAULT) -->
+          <div class="cd-stage-3d" id="cd-stage-3d">
+            <canvas id="cd-3d-canvas"></canvas>
+
+            <div class="cd-3d-loading" id="cd-3d-loading" style="display:none;">
+              <div class="spinner"></div>
+              <span data-i18n="cd_3d_loading">Carregando modelo 3D do carro...</span>
+            </div>
+
+            <div class="cd-3d-error" id="cd-3d-error" style="display:none;">
+              <span class="cd-3d-error-icon">⚠️</span>
+              <span id="cd-3d-error-msg"></span>
+            </div>
+
+            <div class="cd-3d-empty-pill" id="cd-3d-empty-pill">
+              <span>🎨</span>
+              <span data-i18n="cd_3d_no_decal_prompt">Arraste um PNG/ZIP ou escolha um decal da biblioteca</span>
+            </div>
+
+            <!-- Floating glassmorphic camera HUD -->
+            <div class="cd-3d-hud">
+              <div class="cd-3d-hud-group" id="cd-3d-views">
+                <button class="cd-hud-btn active" data-view="hero" data-i18n="cd_view_hero">3/4</button>
+                <button class="cd-hud-btn" data-view="side" data-i18n="cd_view_side">Lateral</button>
+                <button class="cd-hud-btn" data-view="top" data-i18n="cd_view_top">Topo</button>
+                <button class="cd-hud-btn" data-view="rear" data-i18n="cd_view_rear">Traseira</button>
+              </div>
+              <span class="cd-hud-sep"></span>
+              <button class="cd-hud-btn cd-hud-spin active" id="cd-3d-autorotate" data-i18n="cd_autorotate">🔄 Girar</button>
+              <span class="cd-hud-hint" data-i18n="cd_3d_hint">Arraste para girar • Scroll zoom</span>
+            </div>
+          </div>
+
+          <!-- 2D UV Inspector Viewport (True 1:1 Square + Pan/Zoom) -->
+          <div class="cd-stage-2d" id="cd-stage-2d" style="display:none;">
+            <div class="cd-uv-square-frame" id="cd-uv-square-frame">
+              <div class="cd-uv-panzoom" id="cd-uv-panzoom">
+                <img id="cd-preview-img" class="cd-layer-img" alt="" style="display:none;" />
+                <img id="cd-uv-overlay-img" class="cd-layer-img cd-uv-overlay" alt="" style="opacity:0.75;" />
+              </div>
+              <div class="cd-uv-mini-hud">
+                <span class="cd-uv-zoom-badge" id="cd-uv-zoom-badge">100%</span>
+                <button class="cd-uv-reset-btn" id="cd-uv-reset-btn" data-i18n="cd_uv_reset">↺ Resetar</button>
+              </div>
+              <div class="cd-uv-empty-pill" id="cd-drop-hint" data-i18n="cd_3d_no_decal_prompt">Arraste um PNG/ZIP ou escolha um decal da biblioteca</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cd-preview-footer" id="cd-preview-footer"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- ── CREDITS TAB ───────────────────────────────────────────────────────── -->
   <div id="tab-credits" class="tab-panel">
     <div class="credits-layout">
       <div class="credits-logo">
         <span class="credits-rocket">🚀</span>
         <h1 class="credits-title">RL <strong>Forge</strong></h1>
-        <p class="credits-version" id="credits-version">v2.2.0 — GNU GPL v3.0</p>
+        <p class="credits-version" id="credits-version">v2.3.0 — GNU GPL v3.0</p>
       </div>
       <div class="credits-body" id="credits-body">
         <p>Desenvolvido por <strong>TheDroid</strong> com amor para a comunidade.</p>
@@ -536,6 +787,7 @@
 <!-- ══ TOAST ══════════════════════════════════════════════════════════════════ -->
 <div id="toast-container"></div>
 
+<script src="decal_viewer3d.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

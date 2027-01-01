@@ -619,7 +619,7 @@ def _auto_compute_z_offset(
     """
     Compute the ideal local-space Z offset below the `Underglow` socket so the
     flat glow sits right above the floor across all vehicle skeletons.
-    Matches the empirically tuned Fennec sweet spot (`-8.90`).
+    Matches the empirically tuned Fennec sweet spot (`-8.65`).
     """
     ug_z = 0.0
     found_ug = False
@@ -668,7 +668,7 @@ def _auto_compute_z_offset(
 
     eff_fl_z = fl_z if fl_z is not None else -6.2
     eff_r = front_r if (front_r is not None and 4.0 <= front_r <= 30.0) else 12.75
-    auto_z = round((eff_fl_z - eff_r + 0.71) - ug_z, 2)
+    auto_z = round((eff_fl_z - eff_r + 0.96) - ug_z, 2)
     return max(-22.0, min(2.0, auto_z))
 
 
@@ -1075,7 +1075,7 @@ def inject_neon_underglow_layers(
 
         dur = float(layer.duration)
         bw = max(layer.size_xy[0], layer.size_xy[1], 240.0)
-        eff_z = float(layer.z_offset if layer.z_offset is not None else (auto_z if auto_z is not None else -8.90))
+        eff_z = float(layer.z_offset if layer.z_offset is not None else (auto_z if auto_z is not None else -8.65))
 
         blob_ps = b"".join([
             p4,

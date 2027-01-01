@@ -16,6 +16,7 @@ electron/python/
 # App Data (Local configurations and dynamic images)
 data/config.json
 data/images/*.png
+!data/images/infinium_black_thumb.png
 
 # Ignore original unmodded backups
 data/backups/

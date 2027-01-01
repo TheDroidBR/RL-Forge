@@ -205,6 +205,41 @@ ipcMain.handle("dialog:openFile", async () => {
   return result.canceled ? null : result.filePaths[0];
 });
 
+ipcMain.handle("dialog:openImage", async (_e, title) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openFile"],
+    filters: [{ name: "Imagens", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }],
+    title: title || "Selecione uma imagem",
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
+
+ipcMain.handle("dialog:saveImage", async (_e, defaultName) => {
+  const result = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: defaultName || "uv_template.png",
+    filters: [{ name: "Imagem PNG", extensions: ["png"] }],
+    title: "Salvar Template UV",
+  });
+  return result.canceled ? null : result.filePath;
+});
+
+ipcMain.handle("dialog:openDecalPack", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openFile"],
+    filters: [{ name: "Decal Pack / Imagem", extensions: ["zip", "png", "jpg", "jpeg", "webp", "bmp"] }],
+    title: "Importar Decal ou Pack AlphaConsole (.zip / .png)",
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
+
+ipcMain.handle("dialog:openDecalFolder", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openDirectory"],
+    title: "Selecionar pasta de Decal AlphaConsole",
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
+
 ipcMain.handle("window:minimize",  () => mainWindow?.minimize());
 ipcMain.handle("window:maximize",  () => {
   if (mainWindow?.isMaximized()) mainWindow.unmaximize();

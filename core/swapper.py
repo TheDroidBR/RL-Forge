@@ -421,6 +421,8 @@ def record_active_swap(
     neon_preset: str | None = None,
     neon_color: str | None = None,
     neon_color_2: str | None = None,
+    infinium_black: bool = False,
+    custom_decal: dict | None = None,
 ) -> None:
     """Persist swap recipe + applied file hash so swaps can be repaired after a game update."""
     import time
@@ -446,6 +448,8 @@ def record_active_swap(
         "neon_preset": neon_preset if (neon_preset and neon_preset != "off") else None,
         "neon_color": neon_color if (neon_preset and neon_preset != "off") else None,
         "neon_color_2": neon_color_2 if (neon_preset and neon_preset != "off") else None,
+        "infinium_black": bool(infinium_black),
+        "custom_decal": custom_decal,
         "applied_sha256": _file_sha256(game_file),
         "applied_size": game_file.stat().st_size,
         "tex_applied_sha256": _file_sha256(tex_file) if tex_file.exists() else None,
@@ -487,7 +491,11 @@ def list_backups(pkg_dir: str) -> list[dict]:
         if recipe:
             t_item = products_by_name.get(recipe.get("target_name", ""))
             o_item = products_by_name.get(recipe.get("orig_name", ""))
-            target_label = (t_item.get("Label") if t_item else None) or recipe.get("target_name")
+            if recipe.get("custom_decal"):
+                tpl_lbl = str(recipe["custom_decal"].get("template_id", "")).title()
+                target_label = f"Custom Decal ({tpl_lbl})" if tpl_lbl else "Custom Decal"
+            else:
+                target_label = (t_item.get("Label") if t_item else None) or recipe.get("target_name")
             orig_label = (o_item.get("Label") if o_item else None) or recipe.get("orig_name")
             if not exists_in_game:
                 needs_repair = True
@@ -580,7 +588,16 @@ def repair_all_swaps(pkg_dir: str, only_outdated: bool = False, log_cb=None) -> 
 
         orig_item = products_by_name.get(orig_name)
         target_item = products_by_name.get(target_name)
-        if not orig_item or not target_item:
+        custom_decal_cfg = recipe.get("custom_decal")
+        if custom_decal_cfg:
+            if not orig_item:
+                failed += 1
+                msg = f"{orig_pkg}: item não encontrado no products.csv ({orig_name})"
+                errors.append(msg)
+                if log_cb:
+                    log_cb(f"❌ {msg}")
+                continue
+        elif not orig_item or not target_item:
             failed += 1
             msg = f"{orig_pkg}: item não encontrado no products.csv ({orig_name} -> {target_name})"
             errors.append(msg)
@@ -608,6 +625,33 @@ def repair_all_swaps(pkg_dir: str, only_outdated: bool = False, log_cb=None) -> 
                 if _file_sha256(target_game) != _file_sha256(target_bkp):
                     shutil.copy2(target_game, target_bkp)
 
+        if custom_decal_cfg:
+            if log_cb:
+                log_cb(f"🔧 Reparando Custom Decal: {orig_item.get('Label', orig_name)}")
+            try:
+                from core.decal_injector import apply_custom_decal_swap
+                apply_custom_decal_swap(
+                    orig_item,
+                    template_id=custom_decal_cfg.get("template_id", "octane"),
+                    diffuse_image_path=custom_decal_cfg["diffuse_path"],
+                    pkg_dir=pkg_dir,
+                    mask_image_path=custom_decal_cfg.get("mask_path"),
+                    logo_image_path=custom_decal_cfg.get("logo_path"),
+                    finish_preset=custom_decal_cfg.get("finish_preset", "matte"),
+                    thumb_mode=custom_decal_cfg.get("thumb_mode", "auto"),
+                    thumb_image_path=custom_decal_cfg.get("thumb_path"),
+                    resolution=int(custom_decal_cfg.get("resolution", 2048)),
+                    log_cb=log_cb,
+                )
+                repaired += 1
+            except Exception as e:
+                failed += 1
+                msg = f"{orig_pkg}: {e}"
+                errors.append(msg)
+                if log_cb:
+                    log_cb(f"❌ Falha ao reparar custom decal {orig_pkg}: {e}")
+            continue
+
         if log_cb:
             log_cb(f"🔧 Reparando: {orig_item.get('Label', orig_name)} → {target_item.get('Label', target_name)}")
 
@@ -623,6 +667,7 @@ def repair_all_swaps(pkg_dir: str, only_outdated: bool = False, log_cb=None) -> 
                 neon_preset=recipe.get("neon_preset"),
                 neon_color=recipe.get("neon_color"),
                 neon_color_2=recipe.get("neon_color_2"),
+                infinium_black=bool(recipe.get("infinium_black", False)),
             )
             repaired += 1
         except Exception as e:
@@ -783,6 +828,7 @@ def _execute_single_upk_swap(
     neon_preset: str | None = None,
     neon_color: str | None = None,
     neon_color_2: str | None = None,
+    infinium_black: bool = False,
 ) -> None:
     """
     Delega a execução de swap para o motor especializado através do SwapEngineDispatcher.
@@ -821,6 +867,7 @@ def _execute_single_upk_swap(
         neon_preset=neon_preset,
         neon_color=neon_color,
         neon_color_2=neon_color_2,
+        infinium_black=infinium_black,
     )
 
 
@@ -835,6 +882,7 @@ def swap(
     neon_preset: str | None = None,
     neon_color: str | None = None,
     neon_color_2: str | None = None,
+    infinium_black: bool = False,
 ) -> None:
     """
     Swap target package to look like orig (locally, client-side only).
@@ -862,8 +910,17 @@ def swap(
         eff_neon_color = neon_color
         eff_neon_color_2 = neon_color_2
 
+    eff_infinium_black = (
+        bool(infinium_black)
+        and is_wheels
+        and target_package.lower() == "wheel_infinitymirror"
+    )
+
     # Chassis de carros (Body), Rocket Boosts e Rodas (Wheels) suportam injeção de cor estável
-    if not is_paintable:
+    if eff_infinium_black:
+        rgb_color = None
+        rgb_color_flame = None
+    elif not is_paintable:
         if rgb_color is not None or rgb_color_flame is not None:
             if log_cb:
                 log_cb(t("log_paint_ignored", "[info] Paint ignored: only bodies, rocket boosts and wheels support custom color injection."))
@@ -871,7 +928,7 @@ def swap(
         rgb_color_flame = None
 
     # Autodetect paint color if target item label has a paint suffix and no rgb_color is provided
-    if rgb_color is None and target.get("Label") and is_paintable:
+    if not eff_infinium_black and rgb_color is None and target.get("Label") and is_paintable:
         color_name = get_item_color(target["Label"])
         if color_name and color_name in RL_PAINT_COLORS:
             fallback_hex = RL_PAINT_COLORS[color_name]
@@ -894,7 +951,7 @@ def swap(
     if "cannonboy" in orig_name.lower() or "cannonboy" in target_name.lower():
         raise ValueError(t("triton_disabled_msg"))
 
-    if orig_name == target_name and rgb_color is None and not eff_neon_preset:
+    if orig_name == target_name and rgb_color is None and not eff_neon_preset and not eff_infinium_black:
         raise ValueError("Item original e alvo são o mesmo (escolha uma cor ou neon).")
 
     # Block non-swappable slots that have no standalone UPK packages
@@ -959,6 +1016,7 @@ def swap(
         neon_preset=eff_neon_preset,
         neon_color=eff_neon_color,
         neon_color_2=eff_neon_color_2,
+        infinium_black=eff_infinium_black,
     )
 
     # 2. Swap texture UPK (_T_SF.upk) if target requires texture package
@@ -1001,7 +1059,8 @@ def swap(
                 is_body=False,
                 is_wheels=False,
                 is_decal=False,
-                slot="__texture__"
+                slot="__texture__",
+                infinium_black=eff_infinium_black,
             )
         except Exception:
             if created_placeholder:
@@ -1021,6 +1080,7 @@ def swap(
             neon_preset=eff_neon_preset,
             neon_color=eff_neon_color,
             neon_color_2=eff_neon_color_2,
+            infinium_black=eff_infinium_black,
         )
     except Exception:
         pass
@@ -1063,6 +1123,8 @@ def encode_combo_code(swaps: list) -> str:
                 entry["nc"] = s.get("neon_color")
             if s.get("neon_color_2"):
                 entry["nc2"] = s.get("neon_color_2")
+        if s.get("infinium_black"):
+            entry["ib"] = 1
         cleaned.append(entry)
     json_bytes = json.dumps(cleaned).encode("utf-8")
     compressed = zlib.compress(json_bytes)
@@ -1099,6 +1161,7 @@ def decode_combo_code(code: str) -> list | None:
                 "neon_preset": item.get("np") or "off",
                 "neon_color": item.get("nc"),
                 "neon_color_2": item.get("nc2"),
+                "infinium_black": bool(item.get("ib", 0)),
             })
         return swaps
     except Exception:

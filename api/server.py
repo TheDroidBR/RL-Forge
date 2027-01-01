@@ -4,9 +4,12 @@ Spawned by Electron main process. Prints PORT:{n} to stdout.
 """
 # ruff: noqa: E402
 
+import io
 import sys
 import socket
 import queue
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from flask import Flask, jsonify, request, send_file, send_from_directory
 
@@ -21,7 +24,7 @@ from core.swapper import (
     prettify_filename, autodetect_rl_path, encode_combo_code, decode_combo_code,
     get_base_label, audit_all_swaps, validate_upk_file, repair_all_swaps
 )
-from core.utils import get_data_dir, is_game_running
+from core.utils import get_base_dir, get_data_dir, is_game_running
 from core.i18n import TRANSLATIONS, set_language, t
 
 app = Flask(__name__)
@@ -167,6 +170,7 @@ def do_swap():
     neon_preset     = data.get("neon_preset")
     neon_color      = data.get("neon_color")
     neon_color_2    = data.get("neon_color_2")
+    infinium_black  = bool(data.get("infinium_black", False))
 
     products = load_products()
     orig   = next((p for p in products if p["Name"] == orig_name), None)
@@ -175,10 +179,22 @@ def do_swap():
     if not orig or not target:
         return jsonify({"ok": False, "error": t("err_item_not_found", "Item not found.")}), 404
 
+    is_infinium_target = (target.get("Package", "").strip() or target_name).lower() == "wheel_infinitymirror"
+    eff_infinium_black = (
+        infinium_black
+        and target.get("Slot", "").strip().lower() == "wheels"
+        and is_infinium_target
+    )
+    if eff_infinium_black:
+        hex_color = None
+        hex_color_flame = None
+
     # Safety Check: Block swaps with custom RGB paint or choosing a painted variant
     # when the target (final destination) is Body_Octane or OEM wheels.
     # Painting them triggers client crashes & EAC flags because their textures reside in Startup.upk.
-    is_painting_attempt = (hex_color is not None and hex_color != "") or (get_item_color(target.get("Label", "")) is not None)
+    is_painting_attempt = (not eff_infinium_black) and (
+        (hex_color is not None and hex_color != "") or (get_item_color(target.get("Label", "")) is not None)
+    )
     if is_painting_attempt:
         target_lbl = get_base_label(target.get("Label", "")).lower()
         target_nm = target_name.lower()
@@ -191,34 +207,36 @@ def do_swap():
             return jsonify({"ok": False, "error": err, "logs": [err_log]}), 400
 
     rgb_color = None
-    if hex_color:
-        h = hex_color.lstrip("#")
-        rgb_color = (int(h[0:2], 16) / 255.0,
-                     int(h[2:4], 16) / 255.0,
-                     int(h[4:6], 16) / 255.0)
-    elif target.get("Label"):
-        color_name = get_item_color(target["Label"])
-        if color_name and color_name in RL_PAINT_COLORS:
-            fallback_hex = RL_PAINT_COLORS[color_name]
-            h = fallback_hex.lstrip("#")
+    if not eff_infinium_black:
+        if hex_color:
+            h = hex_color.lstrip("#")
             rgb_color = (int(h[0:2], 16) / 255.0,
                          int(h[2:4], 16) / 255.0,
                          int(h[4:6], 16) / 255.0)
+        elif target.get("Label"):
+            color_name = get_item_color(target["Label"])
+            if color_name and color_name in RL_PAINT_COLORS:
+                fallback_hex = RL_PAINT_COLORS[color_name]
+                h = fallback_hex.lstrip("#")
+                rgb_color = (int(h[0:2], 16) / 255.0,
+                             int(h[2:4], 16) / 255.0,
+                             int(h[4:6], 16) / 255.0)
 
     rgb_color_flame = None
-    if hex_color_flame:
-        h = hex_color_flame.lstrip("#")
-        rgb_color_flame = (int(h[0:2], 16) / 255.0,
-                           int(h[2:4], 16) / 255.0,
-                           int(h[4:6], 16) / 255.0)
-    elif target.get("Label"):
-        color_name = get_item_color(target["Label"])
-        if color_name and color_name in RL_PAINT_COLORS:
-            fallback_hex = RL_PAINT_COLORS[color_name]
-            h = fallback_hex.lstrip("#")
+    if not eff_infinium_black:
+        if hex_color_flame:
+            h = hex_color_flame.lstrip("#")
             rgb_color_flame = (int(h[0:2], 16) / 255.0,
                                int(h[2:4], 16) / 255.0,
                                int(h[4:6], 16) / 255.0)
+        elif target.get("Label"):
+            color_name = get_item_color(target["Label"])
+            if color_name and color_name in RL_PAINT_COLORS:
+                fallback_hex = RL_PAINT_COLORS[color_name]
+                h = fallback_hex.lstrip("#")
+                rgb_color_flame = (int(h[0:2], 16) / 255.0,
+                                   int(h[2:4], 16) / 255.0,
+                                   int(h[4:6], 16) / 255.0)
 
     logs = []
     try:
@@ -229,7 +247,8 @@ def do_swap():
              rgb_intensity=rgb_intensity,
              neon_preset=neon_preset,
              neon_color=neon_color,
-             neon_color_2=neon_color_2)
+             neon_color_2=neon_color_2,
+             infinium_black=eff_infinium_black)
         return jsonify({
             "ok": True,
             "logs": logs,
@@ -430,12 +449,292 @@ def validator_check_file():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+# ─── Custom Decals (Inline Zero-TFC) ─────────────────────────────────────────
+_UV_PREVIEW_KINDS = ("wireframe", "uv_blueprint", "diffuse", "mask", "overlay")
+_UV_PREVIEW_CACHE_MAX = 32
+_uv_preview_cache: OrderedDict[tuple[str, str, str, int], bytes] = OrderedDict()
+_uv_preview_cache_lock = threading.Lock()
+
+
+def _resolve_custom_decal_pkg_dir(explicit_pkg_dir: str | None = None) -> str | None:
+    if explicit_pkg_dir:
+        return explicit_pkg_dir
+    cfg = load_config()
+    pkg_dir = cfg.get("pkg_dir") or cfg.get("cooked_dir")
+    if pkg_dir:
+        return pkg_dir
+    primary = cfg.get("active_platform", "epic")
+    fallback = "steam" if primary == "epic" else "epic"
+    return autodetect_rl_path(primary) or autodetect_rl_path(fallback)
+
+
+@app.route("/api/custom-decal/templates", methods=["GET"])
+def custom_decal_templates():
+    from core.decal_injector import list_custom_decal_templates
+    pkg_dir = _resolve_custom_decal_pkg_dir(request.args.get("pkg_dir"))
+    try:
+        products = load_products()
+        templates = list_custom_decal_templates(pkg_dir, products)
+        return jsonify({"ok": True, "templates": templates, "pkg_dir": pkg_dir})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/custom-decal/car-mesh", methods=["GET"])
+def custom_decal_car_mesh():
+    from core.car_mesh import get_car_mesh_data
+    pkg_dir = _resolve_custom_decal_pkg_dir(request.args.get("pkg_dir"))
+    template_id = (request.args.get("template_id") or "octane").strip().lower()
+    preview_car = (request.args.get("preview_car") or "").strip().lower() or None
+    force_refresh = request.args.get("force_refresh", "false").lower() in ("1", "true", "yes")
+    if not pkg_dir:
+        return jsonify({"ok": False, "error": "CookedPCConsole folder not configured."}), 400
+    try:
+        mesh_data = get_car_mesh_data(template_id, pkg_dir, force_refresh=force_refresh, preview_car=preview_car)
+        resp = jsonify({"ok": True, **mesh_data})
+        resp.headers["Cache-Control"] = "public, max-age=300"
+        return resp
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except FileNotFoundError as e:
+        return jsonify({"ok": False, "error": str(e)}), 404
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/custom-decal/uv-preview", methods=["GET"])
+def custom_decal_uv_preview():
+    from core.decal_injector import extract_template_uv_image
+    pkg_dir = _resolve_custom_decal_pkg_dir(request.args.get("pkg_dir"))
+    template_id = (request.args.get("template_id") or "octane").strip().lower()
+    preview_car = (request.args.get("preview_car") or "").strip().lower() or None
+    kind = (request.args.get("kind") or "wireframe").strip().lower()
+    try:
+        size = int(request.args.get("size", 1024))
+    except (TypeError, ValueError):
+        size = 1024
+    size = max(256, min(2048, size))
+    if kind not in _UV_PREVIEW_KINDS:
+        return jsonify({"ok": False, "error": f"Unsupported UV preview kind: {kind}"}), 400
+    if not pkg_dir:
+        return jsonify({"ok": False, "error": "CookedPCConsole folder not configured."}), 400
+
+    cache_key = (str(pkg_dir), template_id, preview_car or "", kind, size)
+    with _uv_preview_cache_lock:
+        cached = _uv_preview_cache.get(cache_key)
+        if cached is not None:
+            _uv_preview_cache.move_to_end(cache_key)
+
+    if cached is not None:
+        resp = send_file(io.BytesIO(cached), mimetype="image/png")
+        resp.headers["Cache-Control"] = "public, max-age=300"
+        return resp
+
+    try:
+        if kind in ("wireframe", "uv_blueprint"):
+            try:
+                from core.car_mesh import render_uv_wireframe_image
+                img = render_uv_wireframe_image(template_id, pkg_dir, size=size, style=kind, preview_car=preview_car)
+                if img.size != (size, size):
+                    from PIL import Image
+                    img = img.resize((size, size), Image.Resampling.LANCZOS)
+            except ValueError:
+                raise
+            except Exception:
+                img = extract_template_uv_image(template_id, pkg_dir, kind="overlay", out_size=size)
+        else:
+            img = extract_template_uv_image(template_id, pkg_dir, kind=kind, out_size=size)
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        with _uv_preview_cache_lock:
+            _uv_preview_cache[cache_key] = png_bytes
+            _uv_preview_cache.move_to_end(cache_key)
+            while len(_uv_preview_cache) > _UV_PREVIEW_CACHE_MAX:
+                _uv_preview_cache.popitem(last=False)
+
+        resp = send_file(io.BytesIO(png_bytes), mimetype="image/png")
+        resp.headers["Cache-Control"] = "public, max-age=300"
+        return resp
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except FileNotFoundError as e:
+        return jsonify({"ok": False, "error": str(e)}), 404
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/custom-decal/local-image", methods=["GET"])
+def custom_decal_local_image():
+    from PIL import Image
+    file_path = request.args.get("path", "")
+    if not file_path:
+        return "", 400
+    p = Path(file_path)
+    if not p.exists() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+        return "", 404
+    try:
+        img = Image.open(p).convert("RGBA")
+        img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        buf.seek(0)
+        return send_file(buf, mimetype="image/png")
+    except Exception:
+        return "", 400
+
+
+@app.route("/api/custom-decal/export-uv", methods=["POST"])
+def custom_decal_export_uv():
+    from core.decal_injector import extract_template_uv_image
+    data = request.get_json(force=True) or {}
+    pkg_dir = _resolve_custom_decal_pkg_dir(data.get("pkg_dir"))
+    template_id = (data.get("template_id") or "octane").strip().lower()
+    kind = (data.get("kind") or "diffuse").strip().lower()
+    out_path = data.get("out_path")
+    try:
+        size = int(data.get("size", 2048))
+    except (TypeError, ValueError):
+        size = 2048
+    size = max(256, min(4096, size))
+    if kind not in _UV_PREVIEW_KINDS:
+        return jsonify({"ok": False, "error": f"Unsupported UV export kind: {kind}"}), 400
+    if not pkg_dir or not out_path:
+        return jsonify({"ok": False, "error": "Missing pkg_dir or out_path."}), 400
+    try:
+        img = extract_template_uv_image(template_id, pkg_dir, kind=kind, out_size=size)
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        img.save(out_path, format="PNG")
+        return jsonify({"ok": True, "out_path": out_path, "size": size, "kind": kind})
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except FileNotFoundError as e:
+        return jsonify({"ok": False, "error": str(e)}), 404
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/custom-decal/apply", methods=["POST"])
+def custom_decal_apply():
+    if is_game_running():
+        err = t("err_game_running", "Cannot modify game files while Rocket League is running. Please close the game and try again.")
+        return jsonify({"ok": False, "error_type": "game_running", "error": err, "logs": [f"❌ {err}"]}), 400
+
+    from core.decal_injector import apply_custom_decal_swap
+    data = request.get_json(force=True) or {}
+    cfg = load_config()
+    pkg_dir = data.get("pkg_dir") or cfg.get("pkg_dir") or autodetect_rl_path(cfg.get("active_platform", "epic"))
+    orig_name = data.get("orig_name")
+    template_id = data.get("template_id", "octane")
+    diffuse_path = data.get("diffuse_path")
+    mask_path = data.get("mask_path") or None
+    logo_path = data.get("logo_path") or None
+    finish_preset = data.get("finish_preset", "matte")
+    thumb_mode = data.get("thumb_mode", "auto")
+    thumb_path = data.get("thumb_path") or None
+    resolution = int(data.get("resolution", 2048))
+
+    if not pkg_dir or not orig_name or not diffuse_path:
+        return jsonify({"ok": False, "error": "Missing required fields (pkg_dir, orig_name, diffuse_path)."}), 400
+
+    products = load_products()
+    orig = next((p for p in products if p["Name"].strip().lower() == orig_name.strip().lower()), None)
+    if not orig:
+        return jsonify({"ok": False, "error": t("err_item_not_found", "Item not found.")}), 404
+
+    logs = []
+    try:
+        res = apply_custom_decal_swap(
+            orig,
+            template_id=template_id,
+            diffuse_image_path=diffuse_path,
+            pkg_dir=pkg_dir,
+            mask_image_path=mask_path,
+            logo_image_path=logo_path,
+            finish_preset=finish_preset,
+            thumb_mode=thumb_mode,
+            thumb_image_path=thumb_path,
+            resolution=resolution,
+            log_cb=logs.append,
+        )
+        return jsonify({"ok": True, "logs": logs, "result": {
+            "orig_package": res["orig_package"],
+            "template_id": res["template_id"],
+            "resolution": res["resolution"],
+            "out_size": res["out_size"],
+            "thumb_updated": res["thumb_updated"],
+            "status": res["validation"]["status"],
+        }})
+    except PermissionError as e:
+        logs.append(f"❌ {e}")
+        return jsonify({"ok": False, "error_type": "permission_denied", "error": str(e), "logs": logs}), 403
+    except Exception as e:
+        logs.append(f"❌ {e}")
+        return jsonify({"ok": False, "error_type": "general_error", "error": str(e), "logs": logs}), 500
+
+
+# ─── Custom Decal External Library (%APPDATA%/RLForge/custom_decals) ─────────
+@app.route("/api/custom-decal/library", methods=["GET"])
+def custom_decal_library_list():
+    from core.decal_library import get_library_root, list_library_decals
+    tid = request.args.get("template_id")
+    try:
+        items = list_library_decals(template_id=tid)
+        return jsonify({"ok": True, "items": items, "library_dir": str(get_library_root())})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/custom-decal/library/import", methods=["POST"])
+def custom_decal_library_import():
+    from core.decal_library import import_to_library
+    data = request.get_json(force=True) or {}
+    source_path = data.get("source_path")
+    if not source_path:
+        return jsonify({"ok": False, "error": "Missing source_path."}), 400
+    try:
+        imported = import_to_library(
+            source_path,
+            name=data.get("name") or None,
+            template_id=data.get("template_id") or None,
+            mask_path=data.get("mask_path") or None,
+            logo_path=data.get("logo_path") or None,
+            thumb_path=data.get("thumb_path") or None,
+            finish_preset=data.get("finish_preset", "matte"),
+        )
+        return jsonify({"ok": True, "imported": imported, "count": len(imported)})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@app.route("/api/custom-decal/library/<decal_id>", methods=["DELETE"])
+def custom_decal_library_delete(decal_id):
+    from core.decal_library import delete_library_decal
+    if delete_library_decal(decal_id):
+        return jsonify({"ok": True})
+    return jsonify({"ok": False, "error": "Decal not found."}), 404
+
+
+@app.route("/api/custom-decal/library/<decal_id>/asset/<kind>", methods=["GET"])
+def custom_decal_library_asset(decal_id, kind):
+    from core.decal_library import get_library_asset_path
+    p = get_library_asset_path(decal_id, kind)
+    if p is None:
+        return "", 404
+    return send_file(p, mimetype="image/png")
+
+
 # ─── Static: images ───────────────────────────────────────────────────────────
 @app.route("/api/images/<path:name>")
 def serve_image(name):
     img_path = IMAGE_DIR / name
     if img_path.exists():
         return send_file(img_path)
+    bundled_path = get_base_dir() / "data" / "images" / name
+    if bundled_path.exists():
+        return send_file(bundled_path)
     return "", 404
 
 

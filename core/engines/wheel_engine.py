@@ -3,6 +3,7 @@ from core.engines.base import BaseSwapEngine
 from core.upk import (
     get_wheel_and_mesh_names,
     get_wheel_and_mesh_names_from_list,
+    patch_infinium_black,
     patch_names,
     patch_upk_colors,
 )
@@ -49,6 +50,10 @@ class WheelSwapEngine(BaseSwapEngine):
         )
 
     def patch_colors(self, data: bytes) -> bytes:
+        if self.extra_args.get("infinium_black") and self.target_package.lower() == "wheel_infinitymirror":
+            self.log(t("log_applying_infinium_black", "🕳️ Applying classic BakkesMod Infinium Black preset..."))
+            return patch_infinium_black(data)
+
         if self.rgb_color is None:
             return data
 

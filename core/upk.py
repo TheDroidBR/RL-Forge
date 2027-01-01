@@ -1079,6 +1079,252 @@ def patch_upk_colors(
     return bytes(ba)
 
 
+def patch_infinium_black(data: bytes) -> bytes:
+    """
+    Apply the classic BakkesMod / AlphaConsole 'Infinium Black' (Black Hole Infinium)
+    preset strictly in-place to a decrypted Wheel_InfinityMirror_SF package:
+      - Inner mirror CustomColor -> (0.0, 0.0, 0.0, 0.0) across all MICs & master defaults
+      - TireColor -> (0.0, 0.0, 0.0, 1.0) across all MICs
+      - RimEmissiveGlow / TireEmissiveGlow -> 0.0 across all MICs
+      - DesaturateColor -> 1.0 across all MICs
+      - PaintEmissiveMultiplier -> 0.0 so painted equipped wheels cannot tint the void
+      - RimColor is intentionally left untouched to preserve the bright silver-white rim ring
+    """
+    import struct
+
+    ba = bytearray(data)
+    name_map, names = _get_name_indices(ba)
+    n_names = len(names)
+
+    arr_idx_name = name_map.get("arrayproperty")
+    sp_idx = name_map.get("structproperty")
+    fp_idx = name_map.get("floatproperty")
+    np_idx = name_map.get("nameproperty")
+    lc_idx = name_map.get("linearcolor")
+    if arr_idx_name is None or sp_idx is None:
+        return data
+
+    def _walk_props(start: int, limit: int) -> tuple[int, list[tuple[str, str, int, int, str]]]:
+        """Walk consecutive UE3 FPropertyTags returning (end_pos, [(pname, tname, val_off, sz, extra)])."""
+        props: list[tuple[str, str, int, int, str]] = []
+        cur = start
+        end = min(limit, len(ba))
+        while cur + 8 <= end:
+            ni, nn = struct.unpack_from("<ii", ba, cur)
+            if not (0 <= ni < n_names) or nn != 0:
+                raise ValueError("Invalid FName")
+            pname = names[ni]
+            cur += 8
+            if pname == "None":
+                return cur, props
+            if cur + 16 > end:
+                raise ValueError("Truncated tag")
+            ti, tn, sz, aidx = struct.unpack_from("<iiii", ba, cur)
+            if not (0 <= ti < n_names) or tn != 0 or sz < 0 or aidx < 0:
+                raise ValueError("Invalid tag metadata")
+            tname = names[ti]
+            cur += 16
+            extra = ""
+            if tname in ("StructProperty", "ByteProperty"):
+                if cur + 8 > end:
+                    raise ValueError("Truncated extra FName")
+                si, _sn = struct.unpack_from("<ii", ba, cur)
+                extra = names[si] if 0 <= si < n_names else ""
+                cur += 8
+            elif tname == "BoolProperty":
+                if cur + 1 > end:
+                    raise ValueError("Truncated bool")
+                props.append((pname, tname, cur, 0, ""))
+                cur += 1
+                continue
+            val_off = cur
+            val_end = cur + sz
+            if val_end > end:
+                raise ValueError("Property out of bounds")
+            props.append((pname, tname, val_off, sz, extra))
+            cur = val_end
+        raise ValueError("Unterminated property block")
+
+    # 1. VectorParameterValues: CustomColor -> (0,0,0,0), TireColor -> (0,0,0,1); never touch RimColor
+    vpv_idx = name_map.get("vectorparametervalues")
+    if vpv_idx is not None and np_idx is not None:
+        vpv_pat = struct.pack("<iiii", vpv_idx, 0, arr_idx_name, 0)
+        pos = 0
+        while True:
+            pos = ba.find(vpv_pat, pos)
+            if pos == -1:
+                break
+            if pos + 28 <= len(ba):
+                sz, aidx = struct.unpack_from("<ii", ba, pos + 16)
+                if aidx == 0 and 4 <= sz < 65536 and pos + 24 + sz <= len(ba):
+                    cnt = struct.unpack_from("<i", ba, pos + 24)[0]
+                    cur = pos + 28
+                    arr_end = pos + 24 + sz
+                    if 0 <= cnt <= 256:
+                        for _ in range(cnt):
+                            try:
+                                nxt, sprops = _walk_props(cur, arr_end)
+                            except ValueError:
+                                break
+                            param_name = None
+                            val_info = None
+                            for pn, pt, vo, psz, pextra in sprops:
+                                if pn == "ParameterName" and pt == "NameProperty" and psz == 8:
+                                    pni, _pnn = struct.unpack_from("<ii", ba, vo)
+                                    if 0 <= pni < n_names:
+                                        param_name = names[pni]
+                                elif pn == "ParameterValue" and pt == "StructProperty" and psz == 16 and pextra.lower() == "linearcolor":
+                                    val_info = vo
+                            if val_info is not None and param_name:
+                                pnl = param_name.lower()
+                                if pnl == "customcolor":
+                                    struct.pack_into("<ffff", ba, val_info, 0.0, 0.0, 0.0, 0.0)
+                                elif pnl == "tirecolor":
+                                    struct.pack_into("<ffff", ba, val_info, 0.0, 0.0, 0.0, 1.0)
+                            cur = nxt
+            pos += 4
+
+    # 2. ScalarParameterValues: RimEmissiveGlow -> 0.0, TireEmissiveGlow -> 0.0, DesaturateColor -> 1.0
+    spv_idx = name_map.get("scalarparametervalues")
+    if spv_idx is not None and fp_idx is not None and np_idx is not None:
+        spv_pat = struct.pack("<iiii", spv_idx, 0, arr_idx_name, 0)
+        pos = 0
+        while True:
+            pos = ba.find(spv_pat, pos)
+            if pos == -1:
+                break
+            if pos + 28 <= len(ba):
+                sz, aidx = struct.unpack_from("<ii", ba, pos + 16)
+                if aidx == 0 and 4 <= sz < 65536 and pos + 24 + sz <= len(ba):
+                    cnt = struct.unpack_from("<i", ba, pos + 24)[0]
+                    cur = pos + 28
+                    arr_end = pos + 24 + sz
+                    if 0 <= cnt <= 256:
+                        for _ in range(cnt):
+                            try:
+                                nxt, sprops = _walk_props(cur, arr_end)
+                            except ValueError:
+                                break
+                            param_name = None
+                            val_off = None
+                            for pn, pt, vo, psz, _pextra in sprops:
+                                if pn == "ParameterName" and pt == "NameProperty" and psz == 8:
+                                    pni, _pnn = struct.unpack_from("<ii", ba, vo)
+                                    if 0 <= pni < n_names:
+                                        param_name = names[pni]
+                                elif pn == "ParameterValue" and pt == "FloatProperty" and psz == 4:
+                                    val_off = vo
+                            if val_off is not None and param_name:
+                                pnl = param_name.lower()
+                                if pnl in ("rimemissiveglow", "tireemissiveglow"):
+                                    struct.pack_into("<f", ba, val_off, 0.0)
+                                elif pnl == "desaturatecolor":
+                                    struct.pack_into("<f", ba, val_off, 1.0)
+                            cur = nxt
+            pos += 4
+
+    # 3. MaterialExpressionVectorParameter DefaultValue for CustomColor only
+    dv_idx = name_map.get("defaultvalue")
+    pn_idx = name_map.get("parametername")
+    cc_idx = name_map.get("customcolor")
+    if dv_idx is not None and lc_idx is not None and pn_idx is not None and np_idx is not None and cc_idx is not None:
+        dv_pat = struct.pack("<iiiiiiii", dv_idx, 0, sp_idx, 0, 16, 0, lc_idx, 0)
+        pn_cc_pat = struct.pack("<iiiiiiii", pn_idx, 0, np_idx, 0, 8, 0, cc_idx, 0)
+        pos = 0
+        while True:
+            pos = ba.find(dv_pat, pos)
+            if pos == -1:
+                break
+            val_off = pos + 32
+            if val_off + 16 <= len(ba):
+                after = val_off + 16
+                if ba.find(pn_cc_pat, after, min(len(ba), after + 64)) != -1:
+                    struct.pack_into("<ffff", ba, val_off, 0.0, 0.0, 0.0, 0.0)
+            pos += 4
+
+    # 4. ProductAttribute_PaintSettings_TA.PaintEmissiveMultiplier -> 0.0
+    pem_idx = name_map.get("paintemissivemultiplier")
+    if pem_idx is not None and fp_idx is not None:
+        pem_pat = struct.pack("<iiiiii", pem_idx, 0, fp_idx, 0, 4, 0)
+        pos = 0
+        while True:
+            pos = ba.find(pem_pat, pos)
+            if pos == -1:
+                break
+            if pos + 28 <= len(ba):
+                struct.pack_into("<f", ba, pos + 24, 0.0)
+            pos += 4
+
+    return bytes(ba)
+
+
+def patch_infinium_black_thumbnail(data: bytes, thumb_image_path: str | Path | None = None) -> bytes:
+    """
+    Replace the inline 256x256 PF_A8R8G8B8 thumbnail textures inside a decrypted
+    Wheel_InfinityMirror_T_SF package with the classic BakkesMod Infinium Black icon,
+    and zero the DXT5 Product_Thumbnail_ColorMask so painted equipped wheels cannot
+    tint the icon. Strictly in-place (exact same byte length).
+    """
+    import struct
+    from PIL import Image
+    from core.utils import get_base_dir
+
+    thumb_path = (
+        Path(thumb_image_path)
+        if thumb_image_path
+        else (get_base_dir() / "data" / "images" / "infinium_black_thumb.png")
+    )
+    if not thumb_path.exists():
+        raise FileNotFoundError(f"Infinium Black thumbnail asset not found: {thumb_path}")
+
+    img = Image.open(thumb_path).convert("RGBA")
+    if img.size != (256, 256):
+        img = img.resize((256, 256), Image.Resampling.LANCZOS)
+    r_ch, g_ch, b_ch, _a_ch = img.split()
+    full_alpha = Image.new("L", (256, 256), 255)
+    bgra = Image.merge("RGBA", (b_ch, g_ch, r_ch, full_alpha)).tobytes()
+
+    ba = bytearray(data)
+    dim_256 = struct.pack("<ii", 256, 256)
+
+    # 1. Replace non-zero 256x256 PF_A8R8G8B8 inline mip blocks (*Thumbnail & ColorMaskBackground);
+    #    leave all-zero PaintedThumbnail untouched.
+    rgba_len = 256 * 256 * 4
+    mip_hdr_rgba = struct.pack("<iiii", 1, 0x00010000, rgba_len, rgba_len)
+    pos = 0
+    while True:
+        pos = ba.find(mip_hdr_rgba, pos)
+        if pos == -1:
+            break
+        px_start = pos + 16
+        px_end = px_start + rgba_len
+        if px_end + 8 <= len(ba) and ba[px_end : px_end + 8] == dim_256:
+            if any(ba[px_start:px_end]):
+                ba[px_start:px_end] = bgra
+            pos = px_end + 8
+        else:
+            pos += 4
+
+    # 2. Zero 256x256 PF_DXT5 Product_Thumbnail_ColorMask inline mip block
+    dxt5_len = 256 * 256
+    mip_hdr_dxt5 = struct.pack("<iiii", 1, 0x00010000, dxt5_len, dxt5_len)
+    zero_dxt5 = b"\x00" * dxt5_len
+    pos = 0
+    while True:
+        pos = ba.find(mip_hdr_dxt5, pos)
+        if pos == -1:
+            break
+        px_start = pos + 16
+        px_end = px_start + dxt5_len
+        if px_end + 8 <= len(ba) and ba[px_end : px_end + 8] == dim_256:
+            ba[px_start:px_end] = zero_dxt5
+            pos = px_end + 8
+        else:
+            pos += 4
+
+    return bytes(ba)
+
+
 def get_material_and_chassis_names(data: bytes) -> tuple[str | None, str | None]:
     """
     Scan the name table to extract the main body material (MIC_Body_*) 
